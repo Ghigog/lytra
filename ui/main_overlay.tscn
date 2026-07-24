@@ -7,7 +7,7 @@
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_q121i"]
 shader = ExtResource("1_hc7p6")
-shader_parameter/brightness = 0.1
+shader_parameter/brightness = 0.3
 shader_parameter/chromatic_shift_amount = 0.2
 shader_parameter/bend_amount = 0.4
 shader_parameter/blur_amount = 2.0
@@ -15,6 +15,18 @@ shader_parameter/grain_amount = 0.05
 shader_parameter/curve_light_blend = 0.5
 shader_parameter/rim_light_blend = 0.8
 shader_parameter/shadow_color = Color(0, 0, 0, 1)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_handle"]
+bg_color = Color(1, 1, 1, 0.5)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0, 0.5, 0.8, 0.6)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
 
 [node name="MainOverlay" type="Control" unique_id=217830047]
 layout_mode = 3
@@ -101,3 +113,12 @@ layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 2
 theme_override_constants/separation = 8
+
+[node name="drag_handle" type="Panel" parent="." unique_id=378369505]
+layout_mode = 1
+offset_left = 3.0
+offset_top = 3.0
+offset_right = 15.0
+offset_bottom = 15.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_handle")

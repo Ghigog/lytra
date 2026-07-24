@@ -14,6 +14,7 @@ extends Control
 @onready var lyrics_container: VBoxContainer = $margin/h_box/scroll_container/lyrics_container
 #var scroll_container: ScrollContainer
 @onready var scroll_container: ScrollContainer = $margin/h_box/scroll_container
+@onready var drag_handle: Panel = $drag_handle
 
 # Lyric display tracking
 var lyrics_list: Array[Dictionary] = []
@@ -26,8 +27,32 @@ var is_playing: bool = false
 var dragging: bool = false
 var drag_position: Vector2i = Vector2i()
 
-# Resizing cursor-hover tracking (actual resize is delegated to the OS)
-const RESIZE_BORDER: float = 12.0 # Detect range in pixels
+# --- Click-through overlay handling ---
+# The window is fully mouse-passthrough by default (so it never blocks clicks on
+# whatever is behind it, e.g. a game). The only thing that ever stays "live" is a
+# small handle bubble in a corner:
+#   - click + drag the handle -> move the window
+#   - plain click on the handle -> toggle resize mode, which makes the window's
+#     edges live too so they can be dragged to resize
+#   - right-click the handle -> cycle it to the next corner
+enum Corner { TOP_LEFT, TOP_RIGHT, BOTTOM_RIGHT, BOTTOM_LEFT }
+# Stored as plain int (not the Corner enum type) - using the enum itself as a
+# type hint for vars/params/return values trips a GDScript 4.7 type-checker bug
+# ("Cannot return a value of type X.Corner as Corner"). The enum is still used
+# for its named constants everywhere below.
+var handle_corner: int = Corner.TOP_LEFT
+var resize_enabled: bool = false
+
+# Handle hit-region equals the edge-grab thickness so the handle always sits
+# fully inside the resize frame ring with no gap or overlap math needed.
+const EDGE_GRAB_SIZE: float = 18.0
+const HANDLE_VISUAL_INSET: float = 3.0
+const HANDLE_VISUAL_SIZE: float = 12.0
+const DRAG_CLICK_THRESHOLD: float = 4.0 # px of movement before a handle press counts as a drag
+
+var _handle_press_candidate: bool = false
+var _handle_press_global: Vector2i = Vector2i()
+var _handle_moved: bool = false
 
 func _ready() -> void:
 	# Ensure window background is transparent (GL Compatibility renderer supports this)
@@ -44,11 +69,17 @@ func _ready() -> void:
 	GlobalSignals.lyrics_fetched.connect(_on_lyrics_fetched)
 	GlobalSignals.playback_position_updated.connect(_on_playback_position_updated)
 
+	# Defer so the window has its final size before we compute the passthrough region
+	call_deferred("_update_handle_position")
+	call_deferred("_update_passthrough")
+
 func _notification(what: int) -> void:
 	# Re-anchor the panel whenever the OS reports a window size change.
 	# This ensures the glass background always fills the window after the user resizes it.
 	if what == NOTIFICATION_WM_SIZE_CHANGED and panel != null:
 		panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_update_handle_position()
+		_update_passthrough()
 
 func _process(delta: float) -> void:
 	# Local timeline interpolation (Client-side prediction for ultra-smoothness)
@@ -158,59 +189,173 @@ func _process(delta: float) -> void:
 	#lyrics_container.add_theme_constant_override("separation", 8)
 	#scroll_container.add_child(lyrics_container)
 
-## Handles window movement dragging and OS-native borderless resizing.
-## Resize is delegated to the OS via start_resize_move_mode() for smooth, hardware-accelerated
-## resize without any GDScript polling overhead.
+## Handles the drag-handle bubble (move / toggle resize mode / cycle corner) and,
+## when resize mode is on, OS-native borderless resizing from any edge or corner.
+## Everywhere else the window is mouse-passthrough, so these events only ever
+## arrive when the cursor is over the handle or (while resize is enabled) the
+## thin edge frame - see _update_passthrough().
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
+		var mouse_pos = get_local_mouse_position()
+		var on_handle = _get_handle_hit_rect().has_point(mouse_pos)
+
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
-				var mouse_pos = get_local_mouse_position()
-				var size_rect = size
-				var on_right = mouse_pos.x >= size_rect.x - RESIZE_BORDER
-				var on_bottom = mouse_pos.y >= size_rect.y - RESIZE_BORDER
-				
-				# Delegate resize to the OS window manager for smooth, responsive resizing.
-				# This is the Godot best-practice for borderless window resizing.
-				if on_right and on_bottom:
-					DisplayServer.window_start_resize(DisplayServer.WINDOW_EDGE_BOTTOM_RIGHT, get_window().get_window_id())
+				if on_handle:
+					_handle_press_candidate = true
+					_handle_moved = false
+					_handle_press_global = DisplayServer.mouse_get_position()
 					get_viewport().set_input_as_handled()
-				elif on_right:
-					DisplayServer.window_start_resize(DisplayServer.WINDOW_EDGE_RIGHT, get_window().get_window_id())
-					get_viewport().set_input_as_handled()
-				elif on_bottom:
-					DisplayServer.window_start_resize(DisplayServer.WINDOW_EDGE_BOTTOM, get_window().get_window_id())
-					get_viewport().set_input_as_handled()
-				else:
-					# Regular drag-to-move
-					dragging = true
-					drag_position = DisplayServer.mouse_get_position() - DisplayServer.window_get_position()
+				elif resize_enabled:
+					var edge = _get_resize_edge(mouse_pos)
+					if edge != -1:
+						DisplayServer.window_start_resize(edge, get_window().get_window_id())
+						get_viewport().set_input_as_handled()
 			else:
+				if _handle_press_candidate and not _handle_moved:
+					# Plain click (no drag) on the handle -> toggle resize mode
+					resize_enabled = not resize_enabled
+					_update_passthrough()
+				_handle_press_candidate = false
 				dragging = false
-				
+
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+			if on_handle:
+				handle_corner = _next_corner(handle_corner)
+				_update_handle_position()
+				_update_passthrough()
+				get_viewport().set_input_as_handled()
 
 	elif event is InputEventMouseMotion:
-		if dragging:
-			DisplayServer.window_set_position(DisplayServer.mouse_get_position() - drag_position)
-		else:
-			# Update mouse cursor shape based on hover position over resize edges
+		if _handle_press_candidate:
+			var current_global: Vector2i = DisplayServer.mouse_get_position()
+			if not _handle_moved and Vector2(current_global).distance_to(Vector2(_handle_press_global)) > DRAG_CLICK_THRESHOLD:
+				_handle_moved = true
+				dragging = true
+				drag_position = _handle_press_global - DisplayServer.window_get_position()
+			if dragging:
+				DisplayServer.window_set_position(DisplayServer.mouse_get_position() - drag_position)
+		elif not dragging:
+			# Update mouse cursor shape based on hover: move cursor over the handle,
+			# resize cursors over the edge frame (only reachable when resize_enabled).
 			var mouse_pos = get_local_mouse_position()
-			var size_rect = size
-			var on_right = mouse_pos.x >= size_rect.x - RESIZE_BORDER
-			var on_bottom = mouse_pos.y >= size_rect.y - RESIZE_BORDER
-			
-			if on_right and on_bottom:
-				mouse_default_cursor_shape = Control.CURSOR_FDIAGSIZE
-			elif on_right:
-				mouse_default_cursor_shape = Control.CURSOR_HSIZE
-			elif on_bottom:
-				mouse_default_cursor_shape = Control.CURSOR_VSIZE
+			if _get_handle_hit_rect().has_point(mouse_pos):
+				mouse_default_cursor_shape = Control.CURSOR_MOVE
+			elif resize_enabled:
+				mouse_default_cursor_shape = _cursor_for_edge(_get_resize_edge(mouse_pos))
 			else:
 				mouse_default_cursor_shape = Control.CURSOR_ARROW
-		
-	elif event is InputEventKey and event.pressed:
-		if event.keycode == KEY_ESCAPE:
-			get_tree().quit()
+
+func _next_corner(corner: int) -> int:
+	match corner:
+		Corner.TOP_LEFT: return Corner.TOP_RIGHT
+		Corner.TOP_RIGHT: return Corner.BOTTOM_RIGHT
+		Corner.BOTTOM_RIGHT: return Corner.BOTTOM_LEFT
+		_: return Corner.TOP_LEFT
+
+## The handle's hit-region always sits flush in its corner (0 to EDGE_GRAB_SIZE)
+## so it lines up exactly with the resize frame ring built in _build_frame_polygon(),
+## with no gap or overlap to reconcile.
+func _get_handle_hit_rect() -> Rect2:
+	var s = size
+	var hs = EDGE_GRAB_SIZE
+	match handle_corner:
+		Corner.TOP_LEFT: return Rect2(Vector2(0, 0), Vector2(hs, hs))
+		Corner.TOP_RIGHT: return Rect2(Vector2(s.x - hs, 0), Vector2(hs, hs))
+		Corner.BOTTOM_RIGHT: return Rect2(Vector2(s.x - hs, s.y - hs), Vector2(hs, hs))
+		_: return Rect2(Vector2(0, s.y - hs), Vector2(hs, hs))
+
+func _update_handle_position() -> void:
+	if drag_handle == null:
+		return
+	var s = size
+	var vs = HANDLE_VISUAL_SIZE
+	var m = HANDLE_VISUAL_INSET
+	var pos: Vector2
+	match handle_corner:
+		Corner.TOP_LEFT: pos = Vector2(m, m)
+		Corner.TOP_RIGHT: pos = Vector2(s.x - vs - m, m)
+		Corner.BOTTOM_RIGHT: pos = Vector2(s.x - vs - m, s.y - vs - m)
+		_: pos = Vector2(m, s.y - vs - m)
+	drag_handle.position = pos
+	drag_handle.size = Vector2(vs, vs)
+	drag_handle.modulate = Color(0.6, 1.0, 0.8, 1.0) if resize_enabled else Color(1, 1, 1, 1)
+
+## Determines which edge/corner of the window the given window-local point is
+## over, for OS-native resize dragging. Only meaningful while resize_enabled.
+func _get_resize_edge(mouse_pos: Vector2) -> int:
+	var s = size
+	var b = EDGE_GRAB_SIZE
+	var on_left = mouse_pos.x <= b
+	var on_right = mouse_pos.x >= s.x - b
+	var on_top = mouse_pos.y <= b
+	var on_bottom = mouse_pos.y >= s.y - b
+
+	if on_top and on_left: return DisplayServer.WINDOW_EDGE_TOP_LEFT
+	if on_top and on_right: return DisplayServer.WINDOW_EDGE_TOP_RIGHT
+	if on_bottom and on_left: return DisplayServer.WINDOW_EDGE_BOTTOM_LEFT
+	if on_bottom and on_right: return DisplayServer.WINDOW_EDGE_BOTTOM_RIGHT
+	if on_left: return DisplayServer.WINDOW_EDGE_LEFT
+	if on_right: return DisplayServer.WINDOW_EDGE_RIGHT
+	if on_top: return DisplayServer.WINDOW_EDGE_TOP
+	if on_bottom: return DisplayServer.WINDOW_EDGE_BOTTOM
+	return -1
+
+func _cursor_for_edge(edge: int) -> Control.CursorShape:
+	match edge:
+		DisplayServer.WINDOW_EDGE_TOP_LEFT, DisplayServer.WINDOW_EDGE_BOTTOM_RIGHT:
+			return Control.CURSOR_FDIAGSIZE
+		DisplayServer.WINDOW_EDGE_TOP_RIGHT, DisplayServer.WINDOW_EDGE_BOTTOM_LEFT:
+			return Control.CURSOR_BDIAGSIZE
+		DisplayServer.WINDOW_EDGE_LEFT, DisplayServer.WINDOW_EDGE_RIGHT:
+			return Control.CURSOR_HSIZE
+		DisplayServer.WINDOW_EDGE_TOP, DisplayServer.WINDOW_EDGE_BOTTOM:
+			return Control.CURSOR_VSIZE
+		_:
+			return Control.CURSOR_ARROW
+
+## Rebuilds the OS-level mouse-passthrough region. Outside this region, clicks
+## fall straight through to whatever is behind the window (e.g. a game) instead
+## of being consumed by this overlay.
+func _update_passthrough() -> void:
+	var region: PackedVector2Array
+	if resize_enabled:
+		region = _build_frame_polygon()
+	else:
+		var r = _get_handle_hit_rect()
+		region = PackedVector2Array([
+			r.position,
+			Vector2(r.position.x + r.size.x, r.position.y),
+			r.position + r.size,
+			Vector2(r.position.x, r.position.y + r.size.y),
+		])
+	DisplayServer.window_set_mouse_passthrough(region, get_window().get_window_id())
+
+## Builds a single polygon covering the outer border frame (window rect minus an
+## inner rect inset by EDGE_GRAB_SIZE) using the "keyhole" technique: the outer
+## ring and a reverse-wound inner ring are joined by a zero-area slit so the whole
+## thing is one path, which is what window_set_mouse_passthrough expects. Since
+## the handle sits exactly inside this same border thickness, it's automatically
+## included with no extra carve-out needed.
+func _build_frame_polygon() -> PackedVector2Array:
+	var s = size
+	var b = EDGE_GRAB_SIZE
+
+	var o_tl = Vector2(0, 0)
+	var o_tr = Vector2(s.x, 0)
+	var o_br = Vector2(s.x, s.y)
+	var o_bl = Vector2(0, s.y)
+
+	var i_tl = Vector2(b, b)
+	var i_tr = Vector2(s.x - b, b)
+	var i_br = Vector2(s.x - b, s.y - b)
+	var i_bl = Vector2(b, s.y - b)
+
+	return PackedVector2Array([
+		o_tl, o_tr, o_br, o_bl, o_tl,
+		i_tl, i_bl, i_br, i_tr, i_tl,
+		o_tl,
+	])
 
 
 func _on_track_changed(title: String, artist: String, album: String) -> void:
