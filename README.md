@@ -1,6 +1,6 @@
-# 🌊 Live Lyrics: Frutiger Aero Desktop Overlay
+# 🌊 Lytra: Frutiger Aero Desktop Overlay
 
-**Live Lyrics** is a lightweight, responsive desktop overlay that fetches lyrics in real-time based on the music currently playing on your system, rendering them with a beautiful, nostalgic **Frutiger Aero / Y2K early-internet aesthetic**. 
+**Lytra** is a lightweight, responsive desktop overlay that fetches lyrics in real-time based on the music currently playing on your system, rendering them with a beautiful, nostalgic **Frutiger Aero / Y2K early-internet aesthetic**. 
 
 Designed to be unobtrusive and quick, it floats on your screen as a glassy, transparent, click-through overlay—bringing back glossy gradients, water bubbles, and smooth glassmorphism.
 
@@ -37,7 +37,7 @@ If you are an AI assistant or developer working on this codebase, **START HERE:*
 The project follows a modular and clean layout:
 
 ```text
-live-lyrics/
+lytra/
 ├── assets/             # Raw & imported assets
 │   ├── fonts/          # Nostalgic Y2K typography (e.g., Outfit, Segoe UI, sans-serif)
 │   ├── shaders/        # Water ripples, gloss, reflections, and glassmorphism shaders

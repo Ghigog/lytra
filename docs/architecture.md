@@ -1,6 +1,6 @@
-# 🏛️ Architecture: Live Lyrics
+# 🏛️ Architecture: Lytra
 
-This document details the architectural decisions and system integrations of **Live Lyrics**.
+This document details the architectural decisions and system integrations of **Lytra**.
 
 ---
 
@@ -48,7 +48,8 @@ GDScript does not provide built-in APIs to access system playback controls. We i
 
 ```
 +------------------+                   +--------------------+
-|  macOS AppleScript|                   | Windows WinRT / PS |
+| macOS MediaRemote |                   | Windows WinRT / PS |
+| (AppleScript fbk) |                   |                    |
 +--------+---------+                   +---------+----------+
          |                                       |
          +-----------------+---------------------+
@@ -83,8 +84,19 @@ $position = $snapshotPosition + ($elapsed * $playbackRate)
 ```
 Because the OS SMTC timeline `Position` returns a static snapshot, we perform **Reconciliation Math** in PowerShell to calculate the exact dynamic position. We trigger this via `OS.execute` in a silent background thread inside `MediaListener.gd`, parsing results as `Artist::Title::Album::Position::Duration::IsPlaying`.
 
-### 2. macOS (AppleScript)
-We query active desktop players (e.g. Spotify) using AppleScript commands to pull track details and current playback position:
+### 2. macOS (MediaRemote, with AppleScript fallback)
+AppleScript only works against apps that expose a scripting dictionary (Spotify, Apple Music) - it
+can't see TIDAL, browser tabs, or anything else. Instead we query Apple's private `MediaRemote`
+framework, the same system-wide "Now Playing" source Control Center reads from, via a bundled
+Swift helper (`get_media.swift`, extracted to the user data dir and run with `swift <path>` -
+mirroring how `get_media.ps1` is extracted and run on Windows):
+```swift
+let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)
+let getNowPlayingInfo = unsafeBitCast(dlsym(handle, "MRMediaRemoteGetNowPlayingInfo"), to: GetNowPlayingInfoFn.self)
+getNowPlayingInfo(queue) { info in /* kMRMediaRemoteNowPlayingInfoArtist/Title/Album/... */ }
+```
+If the Swift toolchain isn't installed (no Xcode Command Line Tools), `MediaListener.gd` falls back
+to the old AppleScript check against Spotify/Music only:
 ```bash
 osascript -e 'tell application "Spotify" to get {artist, name, player position} of current track'
 ```

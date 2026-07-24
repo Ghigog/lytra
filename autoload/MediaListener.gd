@@ -18,29 +18,12 @@ var _exit_thread: bool = false
 var _script_path: String
 
 func _ready() -> void:
-	if OS.get_name() == "Windows":
-		var dest_dir = OS.get_user_data_dir()
-		DirAccess.make_dir_recursive_absolute(dest_dir)
-		_script_path = dest_dir.path_join("get_media.ps1")
-		
-		# Extract get_media.ps1 from res:// inside the package to the local user data folder
-		var file = FileAccess.open("res://get_media.ps1", FileAccess.READ)
-		if file:
-			var content = file.get_as_text()
-			file.close()
-			
-			var write_file = FileAccess.open(_script_path, FileAccess.WRITE)
-			if write_file:
-				write_file.store_string(content)
-				write_file.close()
-				print("[MediaListener] Extracted get_media.ps1 to: %s" % _script_path)
-			else:
-				print("[MediaListener] ERROR: Failed to write get_media.ps1 to physical disk")
-		else:
-			print("[MediaListener] ERROR: Failed to read res://get_media.ps1")
-	else:
-		_script_path = ProjectSettings.globalize_path("res://get_media.ps1")
-	
+	var os_name = OS.get_name()
+	if os_name == "Windows":
+		_script_path = _extract_script("res://get_media.ps1", "get_media.ps1")
+	elif os_name == "macOS" or os_name == "OSX":
+		_script_path = _extract_script("res://get_media.swift", "get_media.swift")
+
 	if mock_mode:
 		_simulate_mock_playback()
 	else:
@@ -53,7 +36,11 @@ func _thread_poll() -> void:
 		if result.size() == 6:
 			# Call deferred because we are on a background thread
 			call_deferred("_update_media_state", result[1], result[0], result[2], result[3], result[4], result[5])
-		
+		elif not current_title.is_empty():
+			# No media session detected anymore (player closed / nothing found) - notify the
+			# UI once so it can fall back to its idle state instead of showing a stale track.
+			call_deferred("_update_media_state", "", "", "", 0.0, 0.0, false)
+
 		# Delay between polls (in milliseconds)
 		OS.delay_msec(int(poll_interval * 1000.0))
 
@@ -62,95 +49,100 @@ func _poll_os_media() -> Array:
 	if os == "Windows":
 		var output = []
 		var exit_code = OS.execute(
-			"powershell.exe", 
-			["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", _script_path], 
-			output, 
-			true,
-			false
-		)
-		
-		if exit_code == 0 and output.size() > 0:
-			var raw_out = output[0].strip_edges()
-			if raw_out.begins_with("ERROR::") or raw_out == "NONE":
-				return []
-			
-			var parts = raw_out.split("::")
-			if parts.size() == 6:
-				return [
-					parts[0].strip_edges(), # Artist
-					parts[1].strip_edges(), # Title
-					parts[2].strip_edges(), # Album
-					parts[3].strip_edges().to_float(), # Position
-					parts[4].strip_edges().to_float(), # Duration
-					parts[5].strip_edges() == "true" # IsPlaying
-				]
-	elif os == "macOS" or os == "OSX":
-		var apple_script = '
-		try
-			if application "Spotify" is running then
-				tell application "Spotify"
-					try
-						set art to artist of current track
-						set nm to name of current track
-						set alb to album of current track
-						set pos to player position
-						set dur to (duration of current track) / 1000.0
-						set pl to "false"
-						if player state is playing then
-							set pl to "true"
-						end if
-						return art & "::" & nm & "::" & alb & "::" & pos & "::" & dur & "::" & pl
-					end try
-				end tell
-			end if
-		end try
-
-		try
-			if application "Music" is running then
-				tell application "Music"
-					try
-						set art to artist of current track
-						set nm to name of current track
-						set alb to album of current track
-						set pos to player position
-						set dur to duration of current track
-						set pl to "false"
-						if player state is playing then
-							set pl to "true"
-						end if
-						return art & "::" & nm & "::" & alb & "::" & pos & "::" & dur & "::" & pl
-					end try
-				end tell
-			end if
-		end try
-
-		return "NONE"
-		'
-		var output = []
-		var exit_code = OS.execute(
-			"osascript",
-			["-e", apple_script],
+			"powershell.exe",
+			["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", _script_path],
 			output,
 			true,
 			false
 		)
-		
 		if exit_code == 0 and output.size() > 0:
-			var raw_out = output[0].strip_edges()
-			if raw_out == "NONE" or raw_out.is_empty():
-				return []
-				
-			var parts = raw_out.split("::")
-			if parts.size() == 6:
-				return [
-					parts[0].strip_edges(), # Artist
-					parts[1].strip_edges(), # Title
-					parts[2].strip_edges(), # Album
-					parts[3].strip_edges().to_float(), # Position
-					parts[4].strip_edges().to_float(), # Duration
-					parts[5].strip_edges() == "true" # IsPlaying
-				]
-				
+			return _parse_media_output(output[0])
+	elif os == "macOS" or os == "OSX":
+		# Primary: system-wide MediaRemote lookup (via a bundled Swift helper script).
+		# This reflects whatever Control Center considers "Now Playing" - Spotify, Apple
+		# Music, TIDAL, a browser tab playing YouTube, anything - not just apps that expose
+		# an AppleScript dictionary.
+		if not _script_path.is_empty():
+			var output = []
+			var exit_code = OS.execute("/usr/bin/swift", [_script_path], output, true, false)
+			if exit_code == 0 and output.size() > 0:
+				var parsed = _parse_media_output(output[0])
+				if parsed.size() == 6:
+					return parsed
+				if output[0].strip_edges() == "NONE":
+					return []
+
+		# Fallback: AppleScript against Spotify/Music only. Used when the Swift toolchain
+		# (Xcode Command Line Tools) isn't installed, so MediaRemote can't be queried.
+		return _poll_apple_script_fallback()
+
+	return []
+
+## Parses the shared "Artist::Title::Album::Position::Duration::IsPlaying" wire format
+## used by all OS-level media helpers (PowerShell, Swift/MediaRemote, AppleScript).
+func _parse_media_output(raw: String) -> Array:
+	var raw_out = raw.strip_edges()
+	if raw_out.begins_with("ERROR::") or raw_out == "NONE" or raw_out.is_empty():
+		return []
+
+	var parts = raw_out.split("::")
+	if parts.size() == 6:
+		return [
+			parts[0].strip_edges(), # Artist
+			parts[1].strip_edges(), # Title
+			parts[2].strip_edges(), # Album
+			parts[3].strip_edges().to_float(), # Position
+			parts[4].strip_edges().to_float(), # Duration
+			parts[5].strip_edges() == "true" # IsPlaying
+		]
+	return []
+
+func _poll_apple_script_fallback() -> Array:
+	var apple_script = '
+	try
+		if application "Spotify" is running then
+			tell application "Spotify"
+				try
+					set art to artist of current track
+					set nm to name of current track
+					set alb to album of current track
+					set pos to player position
+					set dur to (duration of current track) / 1000.0
+					set pl to "false"
+					if player state is playing then
+						set pl to "true"
+					end if
+					return art & "::" & nm & "::" & alb & "::" & pos & "::" & dur & "::" & pl
+				end try
+			end tell
+		end if
+	end try
+
+	try
+		if application "Music" is running then
+			tell application "Music"
+				try
+					set art to artist of current track
+					set nm to name of current track
+					set alb to album of current track
+					set pos to player position
+					set dur to duration of current track
+					set pl to "false"
+					if player state is playing then
+						set pl to "true"
+					end if
+					return art & "::" & nm & "::" & alb & "::" & pos & "::" & dur & "::" & pl
+				end try
+			end tell
+		end if
+	end try
+
+	return "NONE"
+	'
+	var output = []
+	var exit_code = OS.execute("osascript", ["-e", apple_script], output, true, false)
+	if exit_code == 0 and output.size() > 0:
+		return _parse_media_output(output[0])
 	return []
 
 func _update_media_state(title: String, artist: String, album: String, position: float, duration: float, is_playing: bool) -> void:
@@ -173,6 +165,30 @@ func _notification(what: int) -> void:
 		_exit_thread = true
 		if _thread and _thread.is_started():
 			_thread.wait_to_finish()
+
+## Copies a bundled res:// helper script out to the real filesystem (user data dir) and
+## returns its absolute path. Needed because res:// files live inside the packed .pck in an
+## exported build and aren't directly executable - only extracted, on-disk copies are.
+func _extract_script(res_path: String, file_name: String) -> String:
+	var dest_dir = OS.get_user_data_dir()
+	DirAccess.make_dir_recursive_absolute(dest_dir)
+	var dest_path = dest_dir.path_join(file_name)
+
+	var file = FileAccess.open(res_path, FileAccess.READ)
+	if not file:
+		print("[MediaListener] ERROR: Failed to read %s" % res_path)
+		return ""
+	var content = file.get_as_text()
+	file.close()
+
+	var write_file = FileAccess.open(dest_path, FileAccess.WRITE)
+	if not write_file:
+		print("[MediaListener] ERROR: Failed to write %s to physical disk" % file_name)
+		return ""
+	write_file.store_string(content)
+	write_file.close()
+	print("[MediaListener] Extracted %s to: %s" % [file_name, dest_path])
+	return dest_path
 
 # --- Mock simulation fallbacks below ---
 var _mock_tracks: Array[Dictionary] = [

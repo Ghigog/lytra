@@ -1,6 +1,6 @@
-# Gemini CLI Project Instructions: Live Lyrics (Godot 4.x)
+# Gemini CLI Project Instructions: Lytra (Godot 4.x)
 
-This file provides context and best practices for Gemini CLI agents working on the "Live Lyrics" desktop overlay project.
+This file provides context and best practices for Gemini CLI agents working on the "Lytra" desktop overlay project.
 
 ## Project Context
 - **Engine:** Godot 4.6 (Forward Plus renderer).

@@ -81,12 +81,13 @@ theme_override_constants/separation = 12
 
 [node name="title_label" type="Label" parent="margin/h_box/track_vbox/title_hbox" unique_id=1593951376]
 layout_mode = 2
+size_flags_horizontal = 3
 theme_override_colors/font_shadow_color = Color(0, 0.5, 0.8, 0.5)
 theme_override_constants/shadow_offset_x = 1
 theme_override_constants/shadow_offset_y = 1
 theme_override_fonts/font = ExtResource("2_hc7p6")
 theme_override_font_sizes/font_size = 24
-text = "\"Waiting for Media...\""
+text = "Click the corner dot to allow resizing of windows. Click and drag to move the window. Right click to swap dot position"
 
 [node name="sub_margin" type="MarginContainer" parent="margin/h_box/track_vbox/title_hbox" unique_id=1281247575]
 layout_mode = 2

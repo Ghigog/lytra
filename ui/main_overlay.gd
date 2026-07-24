@@ -54,6 +54,18 @@ var _handle_press_candidate: bool = false
 var _handle_press_global: Vector2i = Vector2i()
 var _handle_moved: bool = false
 
+const IDLE_TITLE_TEXT: String = "Click the corner dot to allow resizing of windows. Click and drag to move the window. Right click to swap dot position"
+const STARTUP_HINT_DURATION: float = 4.0 # Seconds the idle instructions stay up on launch, even if media is already playing
+
+# While true, incoming track/lyrics updates are recorded but not shown, so the instructions
+# stay visible for a guaranteed window on launch. _latest_* mirrors whatever the real state
+# is so we can "catch up" the UI in one shot once the grace period ends.
+var _startup_grace_active: bool = true
+var _latest_track_title: String = ""
+var _latest_track_artist: String = ""
+var _latest_track_album: String = ""
+var _latest_lyrics_data: Dictionary = {}
+
 func _ready() -> void:
 	# Ensure window background is transparent (GL Compatibility renderer supports this)
 	#get_window().transparent_bg = true
@@ -68,6 +80,9 @@ func _ready() -> void:
 	GlobalSignals.track_changed.connect(_on_track_changed)
 	GlobalSignals.lyrics_fetched.connect(_on_lyrics_fetched)
 	GlobalSignals.playback_position_updated.connect(_on_playback_position_updated)
+
+	_show_idle_state()
+	get_tree().create_timer(STARTUP_HINT_DURATION).timeout.connect(_on_startup_grace_ended)
 
 	# Defer so the window has its final size before we compute the passthrough region
 	call_deferred("_update_handle_position")
@@ -359,17 +374,35 @@ func _build_frame_polygon() -> PackedVector2Array:
 
 
 func _on_track_changed(title: String, artist: String, album: String) -> void:
+	_latest_track_title = title
+	_latest_track_artist = artist
+	_latest_track_album = album
+	_latest_lyrics_data = {}
+	if _startup_grace_active:
+		return
+	_display_track(title, artist, album)
+
+func _display_track(title: String, artist: String, album: String) -> void:
+	if title.is_empty():
+		_show_idle_state()
+		return
+
+	# Restore normal title styling in case we're coming back from the idle state
+	title_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	title_label.add_theme_font_size_override("font_size", 24)
+	title_label.remove_theme_color_override("font_color")
+
 	title_label.text = title
 	var sub_text = artist
 	if album != null and not album.is_empty():
 		sub_text += " - " + album
 	subtitle_label.text = sub_text
-	
+
 	# Clear previous lyrics instantly and show a temporary searching placeholder
 	lyrics_list = []
 	for child in lyrics_container.get_children():
 		child.queue_free()
-	
+
 	var loading_label = Label.new()
 	loading_label.text = "Searching online for lyrics..."
 	loading_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -377,12 +410,39 @@ func _on_track_changed(title: String, artist: String, album: String) -> void:
 	loading_label.add_theme_font_size_override("font_size", 14)
 	loading_label.add_theme_color_override("font_color", Color(0.7, 0.9, 1.0, 0.6))
 	lyrics_container.add_child(loading_label)
-	
+
 	# Reset state on song change
 	song_time = 0.0
 	song_duration = 0.0
 	is_playing = false
 	active_line_index = -1
+
+## Idle/empty state, shown at launch and whenever no media session is detected. Doubles as
+## a discoverability hint for the click-through drag handle, since the window otherwise gives
+## no visual clue that it's draggable/resizable.
+func _show_idle_state() -> void:
+	title_label.text = IDLE_TITLE_TEXT
+	title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_label.add_theme_font_size_override("font_size", 13)
+	title_label.add_theme_color_override("font_color", Color(0.7, 0.9, 1.0, 0.7))
+	subtitle_label.text = ""
+
+	lyrics_list = []
+	for child in lyrics_container.get_children():
+		child.queue_free()
+
+	song_time = 0.0
+	song_duration = 0.0
+	is_playing = false
+	active_line_index = -1
+
+## Ends the startup instructions window and reveals whatever the true state actually is by
+## now - a track already in progress, or idle if nothing was found.
+func _on_startup_grace_ended() -> void:
+	_startup_grace_active = false
+	_display_track(_latest_track_title, _latest_track_artist, _latest_track_album)
+	if not _latest_track_title.is_empty() and not _latest_lyrics_data.is_empty():
+		_display_lyrics(_latest_lyrics_data)
 
 func _on_playback_position_updated(seconds: float, duration: float, playing: bool) -> void:
 	# Reconcile local timeline with authoritative OS media timeline
@@ -395,10 +455,16 @@ func _on_playback_position_updated(seconds: float, duration: float, playing: boo
 		_update_lyrics_scroller()
 
 func _on_lyrics_fetched(lyrics_data: Dictionary) -> void:
+	_latest_lyrics_data = lyrics_data
+	if _startup_grace_active:
+		return
+	_display_lyrics(lyrics_data)
+
+func _display_lyrics(lyrics_data: Dictionary) -> void:
 	# Clear previous lyrics
 	for child in lyrics_container.get_children():
 		child.queue_free()
-	
+
 	if lyrics_data.get("synced", false):
 		lyrics_list = lyrics_data.get("lines", [])
 		

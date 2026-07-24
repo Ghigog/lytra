@@ -65,7 +65,7 @@ func fetch_lyrics_online(title: String, artist: String) -> void:
 		title.uri_encode()
 	]
 	var headers = [
-		"User-Agent: LiveLyricsOverlay/1.0 (github.com/Ghigog/live-lyrics)"
+		"User-Agent: Lytra/1.2 (github.com/Ghigog/lytra)"
 	]
 	var err = http_client.request(url, headers)
 	if err != OK:

@@ -1,4 +1,4 @@
-# 🎫 Project Backlog & Tickets: Live Lyrics
+# 🎫 Project Backlog & Tickets: Lytra
 
 This file serves as our single source of truth for task tracking, milestones, and implementation goals. Each ticket is structured using our standard high-fidelity template (User Story, Context, Description, Requirements, and Verification Plan).
 
