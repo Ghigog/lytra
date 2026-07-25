@@ -54,6 +54,10 @@ var _handle_press_candidate: bool = false
 var _handle_press_global: Vector2i = Vector2i()
 var _handle_moved: bool = false
 
+# Tracks the last value applied to WINDOW_FLAG_MOUSE_PASSTHROUGH so _update_passthrough()
+# only calls into the OS when the desired state actually changes.
+var _passthrough_enabled: bool = false
+
 const IDLE_TITLE_TEXT: String = "Click the corner dot to allow resizing of windows. Click and drag to move the window. Right click to swap dot position"
 const STARTUP_HINT_DURATION: float = 4.0 # Seconds the idle instructions stay up on launch, even if media is already playing
 
@@ -84,9 +88,8 @@ func _ready() -> void:
 	_show_idle_state()
 	get_tree().create_timer(STARTUP_HINT_DURATION).timeout.connect(_on_startup_grace_ended)
 
-	# Defer so the window has its final size before we compute the passthrough region
+	# Defer so the window has its final size before we position the handle
 	call_deferred("_update_handle_position")
-	call_deferred("_update_passthrough")
 
 func _notification(what: int) -> void:
 	# Re-anchor the panel whenever the OS reports a window size change.
@@ -101,6 +104,8 @@ func _process(delta: float) -> void:
 	if is_playing and lyrics_list.size() > 0:
 		song_time = min(song_time + delta, song_duration)
 		_update_lyrics_scroller()
+
+	_update_passthrough()
 
 #func _build_ui_layout() -> void:
 	## 1. Glass Background Panel
@@ -269,7 +274,7 @@ func _next_corner(corner: int) -> int:
 		_: return Corner.TOP_LEFT
 
 ## The handle's hit-region always sits flush in its corner (0 to EDGE_GRAB_SIZE)
-## so it lines up exactly with the resize frame ring built in _build_frame_polygon(),
+## so it lines up exactly with the resize frame ring checked in _get_resize_edge(),
 ## with no gap or overlap to reconcile.
 func _get_handle_hit_rect() -> Rect2:
 	var s = size
@@ -329,48 +334,39 @@ func _cursor_for_edge(edge: int) -> Control.CursorShape:
 		_:
 			return Control.CURSOR_ARROW
 
-## Rebuilds the OS-level mouse-passthrough region. Outside this region, clicks
-## fall straight through to whatever is behind the window (e.g. a game) instead
-## of being consumed by this overlay.
+## Continuously toggles the whole-window WINDOW_FLAG_MOUSE_PASSTHROUGH flag based on where
+## the cursor currently is, instead of carving out a passthrough region/polygon.
+##
+## We used to call DisplayServer.window_set_mouse_passthrough() with a small polygon (just
+## the handle, or the resize frame ring). That works as pure hit-testing on macOS/Linux, but
+## on Windows Godot implements it via the native SetWindowRgn() API, which doesn't just gate
+## input - it clips what the window is allowed to draw. The practical effect on Windows was
+## that only the handle's tiny rect ever got painted; the rest of the transparent overlay
+## (which lies "outside" that region) was silently discarded by the OS. Toggling the boolean
+## flag instead never clips rendering on any platform, so this fixes Windows without changing
+## Mac/Linux behavior.
 func _update_passthrough() -> void:
-	var region: PackedVector2Array
+	# Never re-enable passthrough mid-interaction, or an in-progress handle press/drag would
+	# stop receiving events the instant the cursor left the handle rect.
+	var interactive := _handle_press_candidate or dragging
+	if not interactive:
+		var local_pos = Vector2(DisplayServer.mouse_get_position() - DisplayServer.window_get_position())
+		interactive = _is_point_interactive(local_pos)
+
+	var want_passthrough := not interactive
+	if want_passthrough == _passthrough_enabled:
+		return
+	_passthrough_enabled = want_passthrough
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_MOUSE_PASSTHROUGH, want_passthrough, get_window().get_window_id())
+
+## True if the given window-local point should capture input: the handle itself, or (while
+## resize mode is on) the thin edge/corner frame ring used for OS-native resizing.
+func _is_point_interactive(local_pos: Vector2) -> bool:
+	if _get_handle_hit_rect().has_point(local_pos):
+		return true
 	if resize_enabled:
-		region = _build_frame_polygon()
-	else:
-		var r = _get_handle_hit_rect()
-		region = PackedVector2Array([
-			r.position,
-			Vector2(r.position.x + r.size.x, r.position.y),
-			r.position + r.size,
-			Vector2(r.position.x, r.position.y + r.size.y),
-		])
-	DisplayServer.window_set_mouse_passthrough(region, get_window().get_window_id())
-
-## Builds a single polygon covering the outer border frame (window rect minus an
-## inner rect inset by EDGE_GRAB_SIZE) using the "keyhole" technique: the outer
-## ring and a reverse-wound inner ring are joined by a zero-area slit so the whole
-## thing is one path, which is what window_set_mouse_passthrough expects. Since
-## the handle sits exactly inside this same border thickness, it's automatically
-## included with no extra carve-out needed.
-func _build_frame_polygon() -> PackedVector2Array:
-	var s = size
-	var b = EDGE_GRAB_SIZE
-
-	var o_tl = Vector2(0, 0)
-	var o_tr = Vector2(s.x, 0)
-	var o_br = Vector2(s.x, s.y)
-	var o_bl = Vector2(0, s.y)
-
-	var i_tl = Vector2(b, b)
-	var i_tr = Vector2(s.x - b, b)
-	var i_br = Vector2(s.x - b, s.y - b)
-	var i_bl = Vector2(b, s.y - b)
-
-	return PackedVector2Array([
-		o_tl, o_tr, o_br, o_bl, o_tl,
-		i_tl, i_bl, i_br, i_tr, i_tl,
-		o_tl,
-	])
+		return _get_resize_edge(local_pos) != -1
+	return false
 
 
 func _on_track_changed(title: String, artist: String, album: String) -> void:
