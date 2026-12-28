@@ -118,6 +118,8 @@ fn main() {
         start_playback(app.handle());
         overlay::place(&window);
         platform::show(&window)?;
+        // Again, because Linux window managers place a new window themselves.
+        overlay::place(&window);
         overlay::watch_cursor(app.handle().clone());
         Ok(())
     })
