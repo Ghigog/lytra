@@ -1,0 +1,16 @@
+name: Sync probe
+# Temporary: finds out why lyrics jump back.
+on:
+  pull_request:
+    paths: ["app/scripts/ci/probe/**", ".github/workflows/sync-probe.yml"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: app/scripts/build-mac-adapter.sh
+      - run: npm i --no-save --prefix app/scripts/ci/probe puppeteer-core
+      - run: node app/scripts/ci/probe/probe.mjs "$PWD/app/src-tauri/resources/mac"
