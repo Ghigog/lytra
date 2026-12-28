@@ -11,7 +11,6 @@ helper=src-tauri/resources/mac/lytra-vocals
 command -v /tmp/record > /dev/null || . scripts/ci/vocals/setup-mac.sh
 cargo build -q --release --locked -p lytra-score --example score
 /tmp/py/bin/python scripts/ci/vocals/song.py singer "$out"
-length=$(afinfo "$out/mix.wav" | awk '/estimated duration/ {print int($3) + 1}')
 
 try() { # <name> <singer>
     rm -f /tmp/hold; mkfifo /tmp/hold; exec 3<> /tmp/hold
@@ -20,7 +19,7 @@ try() { # <name> <singer>
     echo "score on" >&3
     for _ in $(seq 200); do grep -qE '"(microphone|noMicrophone|failed)"' "$log" && break; sleep 1; done
     local delay; delay=$(sed -nE 's/.*"delayMs":([0-9]+).*/\1/p' "$log" | head -1)
-    afplay "$out/mix.wav"
+    afplay "$out/long-mix.wav"
     sleep $((delay / 1000 + 3))
     kill $pid; exec 3>&-
     echo "== $1"; grep -v '"at"' "$log" || true

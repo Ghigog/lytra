@@ -71,6 +71,9 @@ impl AdapterState {
         let updated_at_ms = match (right_at, stamped, position_ms) {
             (Some(right), Some(stamped), Some(position))
                 if right <= stamped
+                    // Right after pressing play this is when it was pressed, not
+                    // when the sound began.
+                    && (position > 0 || stamped - right > 1500)
                     && duration_ms > 0
                     && position.saturating_add((stamped - right) as u64) <= duration_ms =>
             {
@@ -129,6 +132,13 @@ mod tests {
         // In the future, or longer ago than the song lasts.
         assert_eq!(updated_at(1_800_000_020_000_000), Some(1_800_000_013_450));
         assert_eq!(updated_at(1_700_000_000_000_000), Some(1_800_000_013_450));
+    }
+
+    #[test]
+    fn a_song_that_just_began_counts_from_when_it_was_reported() {
+        let line = r#"{"type":"data","diff":false,"payload":{"title":"t","durationMicros":90000000,"elapsedTimeMicros":0,"timestampEpochMicros":1800000005220000,"playbackDateEpochMicros":1800000004560000,"playbackRate":1,"playing":true}}"#;
+        let sample = state(&[line]).sample().unwrap();
+        assert_eq!(sample.updated_at_ms, Some(1_800_000_005_220));
     }
 
     #[test]
