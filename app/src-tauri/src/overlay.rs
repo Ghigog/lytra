@@ -144,6 +144,7 @@ fn check(app: &AppHandle) -> bool {
         }
         if inner.moving_until.is_some_and(|until| now > until) {
             inner.moving_until = None;
+            platform::moved(&window);
         }
     }
     let busy = inner.moving_until.is_some() || inner.resize.is_some();

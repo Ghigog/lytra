@@ -12,6 +12,7 @@ failed=0
 check() { if "${@:2}"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
 
 swiftc -O scripts/ci/backdrop.swift -o "$out/backdrop"
+swiftc -O scripts/ci/swipe.swift -o "$out/swipe"
 swiftc -O scripts/ci/publish.swift -o "$out/publish"
 
 echo "== Song detection"
@@ -28,6 +29,9 @@ screencapture -x "$out/desktop.png"
 # Fills the screen in its own full-screen space, clicks through Lytra, and
 # reports which clicks arrived.
 "$out/backdrop" $lytra "$out" | tee "$out/backdrop.log" || failed=1
+
+echo "== Switching desktops"
+"$out/swipe" $lytra "$out" | tee "$out/swipe.log" || failed=1
 
 echo "== CPU over 20 seconds, in seconds used"
 usage() { ps -axo pid,cputime,rss,comm | grep -iE '[l]ytra|WebKit\.(WebContent|GPU|Networking)|/perl' || true; }
@@ -48,5 +52,11 @@ grep '^vocals:' "$out/vocals.log" | grep -v Downloading || true
 check "vocal removal turns on" grep -q '^vocals: On' "$out/vocals.log"
 kill -9 $lytra; sleep 2
 check "the vocal remover ends with the app" bash -c "! pgrep -x lytra-vocals"
-rm -f "$out/backdrop" "$out/publish"
+for level in off 1 99; do
+  echo "== Trial: space level $level"
+  LYTRA_SPACE_LEVEL=$level "$app/MacOS/lytra" --sample 2>&1 & trial=$!
+  sleep 5; mkdir -p "$out/$level"; "$out/swipe" $trial "$out/$level" || true
+  kill -9 $trial; sleep 2
+done
+rm -f "$out/swipe" "$out/backdrop" "$out/publish"
 exit $failed

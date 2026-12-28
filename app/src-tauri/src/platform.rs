@@ -5,6 +5,7 @@ use tauri::{App, WebviewWindow};
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
+    use crate::mac_space;
     use tauri::Manager;
     use tauri_nspanel::{
         tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
@@ -38,10 +39,25 @@ mod imp {
         Ok(())
     }
 
+    /// Once the window is on screen: keeps it still while desktops change.
+    pub fn settle(window: &WebviewWindow) {
+        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+            mac_space::keep_after_switches(panel.as_panel().windowNumber());
+        }
+    }
+
+    /// The window moved, perhaps to another display with its own desktops.
+    pub fn moved(window: &WebviewWindow) {
+        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+            mac_space::keep(panel.as_panel().windowNumber());
+        }
+    }
+
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         match window.app_handle().get_webview_panel(window.label()) {
             Ok(panel) => {
                 panel.order_front_regardless();
+                mac_space::keep(panel.as_panel().windowNumber());
                 Ok(())
             }
             Err(_) => window.show(),
@@ -68,6 +84,10 @@ mod imp {
     pub fn prepare(_app: &mut App, _window: &WebviewWindow) -> tauri::Result<()> {
         Ok(())
     }
+
+    pub fn settle(_window: &WebviewWindow) {}
+
+    pub fn moved(_window: &WebviewWindow) {}
 
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         window.show()
