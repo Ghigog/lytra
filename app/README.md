@@ -61,7 +61,8 @@ also over a full-screen app), lets clicks through, moves, resizes and sees a pla
 ## Karaoke (prototype)
 
 **Word timing.** LRCLIB returns it for many songs in its `lyricsfile` field. When a song has none, `core/src/lrclib.rs` looks for
-another record of the same recording, and otherwise `core/src/estimate.rs` guesses. The menu can turn guessing off.
+another record of the same recording, and otherwise only the line is highlighted. The menu can turn on guessing, which
+`core/src/estimate.rs` does.
 
 **Remove vocals.** Mac only, macOS 14.2 or later. The menu item starts `lytra-vocals`, which takes the sound of all other apps
 through a Core Audio tap that also silences the original, removes the voice with Hybrid Transformer Demucs, and plays the rest.

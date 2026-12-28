@@ -132,7 +132,7 @@ fn main() {
             });
         }))
         .manage(Overlay::default())
-        .manage(GuessWords(AtomicBool::new(true)))
+        .manage(GuessWords(AtomicBool::new(false)))
         .manage(Sample(AtomicBool::new(
             std::env::args().any(|arg| arg == "--sample"),
         )))

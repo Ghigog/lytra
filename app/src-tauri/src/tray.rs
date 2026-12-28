@@ -31,7 +31,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
         "guess",
         "Guess word timing when missing",
         true,
-        true,
+        false,
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Lytra", true, None::<&str>)?;
@@ -53,7 +53,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "sample" => set_sample(app, sample.is_checked().unwrap_or(false)),
-            "guess" => set_guess_words(app, guess.is_checked().unwrap_or(true)),
+            "guess" => set_guess_words(app, guess.is_checked().unwrap_or(false)),
             "vocals" => vocals::toggle(app),
             "resize" => overlay::toggle(app),
             "corner" => overlay::move_handle(app),

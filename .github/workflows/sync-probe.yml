@@ -13,4 +13,6 @@ jobs:
       - uses: actions/checkout@v7
       - run: app/scripts/build-mac-adapter.sh
       - run: npm i --no-save --prefix app/scripts/ci/probe puppeteer-core
-      - run: node app/scripts/ci/probe/probe.mjs "$PWD/app/src-tauri/resources/mac"
+      - run: cargo build -q --locked -p lytra-song-source --example watch
+        working-directory: app
+      - run: node app/scripts/ci/probe/probe.mjs "$PWD/app/src-tauri/resources/mac" "$PWD/app/target/debug/examples/watch"
