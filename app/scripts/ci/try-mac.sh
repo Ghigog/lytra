@@ -40,5 +40,13 @@ kill -0 $lytra && check "still running" true
 kill -9 $lytra; sleep 3
 if [ -n "$helper" ]; then check "helper ends with the app" bash -c "! kill -0 $helper 2>/dev/null"; fi
 cat "$out/app.log"
+
+echo "== Removing vocals: downloads the model and starts"
+LYTRA_VOCALS_ANY_SPEED=1 "$app/MacOS/lytra" --remove-vocals > "$out/vocals.log" 2>&1 & lytra=$!
+for _ in $(seq 180); do grep -qE '^vocals: (On|Failed)' "$out/vocals.log" && break; sleep 1; done
+grep '^vocals:' "$out/vocals.log" | grep -v Downloading || true
+check "vocal removal turns on" grep -q '^vocals: On' "$out/vocals.log"
+kill -9 $lytra; sleep 2
+check "the vocal remover ends with the app" bash -c "! pgrep -x lytra-vocals"
 rm -f "$out/backdrop" "$out/publish"
 exit $failed

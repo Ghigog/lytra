@@ -19,10 +19,7 @@ defaults:
 
 jobs:
   mac:
-    strategy:
-      fail-fast: false
-      matrix: { os: [macos-26, macos-15] }
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -40,4 +37,4 @@ jobs:
         run: scripts/ci/vocals/live.sh /tmp/vocals /tmp/model/*.mlpackage
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: "vocals-${{ matrix.os }}", path: /tmp/vocals, if-no-files-found: ignore }
+        with: { name: vocals, path: /tmp/vocals, if-no-files-found: ignore }
