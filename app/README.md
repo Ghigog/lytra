@@ -6,6 +6,8 @@ The replacement for the Godot app in the repository root. See PRD 0. Godot ignor
 | --- | --- |
 | `crates/core` | Lyrics lookup, name cleanup, timing. No platform code. |
 | `crates/song-source` | Song detection. The only place with platform-specific detection code. |
+| `crates/vocals` | Turns vocal removal on and off: downloads the model, runs the helper. |
+| `vocals` | The helper that removes vocals from other apps' sound. Swift, Mac only. |
 | `src-tauri` | The app: the floating window, tray menu, and wiring. |
 | `ui` | The interface. Plain HTML, CSS and JavaScript with no build step. It only displays what Rust sends. |
 
@@ -46,6 +48,7 @@ npm ci                                  # once
 cargo test --workspace && npm test      # tests, without network access
 npm run check:ui                        # the interface in Chromium; needs Playwright
 scripts/build-mac-adapter.sh            # on a Mac, once, before building
+scripts/build-mac-vocals.sh             # on a Mac, and again after changing vocals/
 npx tauri build                         # the app, in target/release/bundle
 ```
 
@@ -55,10 +58,27 @@ app with `--sample` plays a built-in, invented song with word-by-word timing. Th
 The `Lytra app` workflow builds the app on Mac and Windows, opens it and checks that it is transparent, stays on top (on a Mac
 also over a full-screen app), lets clicks through, moves, resizes and sees a playing song. The scripts are in `scripts/ci`.
 
+## Karaoke (prototype)
+
+**Word timing.** LRCLIB returns it for many songs in its `lyricsfile` field. When a song has none, `core/src/lrclib.rs` looks for
+another record of the same recording, and otherwise `core/src/estimate.rs` guesses. The menu can turn guessing off.
+
+**Remove vocals.** Mac only, macOS 14.2 or later. The menu item starts `lytra-vocals`, which takes the sound of all other apps
+through a Core Audio tap that also silences the original, removes the voice with Hybrid Transformer Demucs, and plays the rest.
+macOS asks for permission to record system audio. Start the app with `--remove-vocals` to turn it on at once.
+
+- What you hear is late by the time it takes to collect and process a piece of sound. The helper times the model at the start and
+  picks the shortest pieces the Mac can keep up with. `core/src/delay.rs` holds song events back equally, so lyrics stay in time.
+- The model is downloaded once, 233 MB, to `~/Library/Application Support/com.ghigog.lytra.next/models`. Demucs' code is MIT-licensed,
+  but its author says the licence of the trained weights is unclear.
+- It affects all sound on the Mac, including calls and alerts.
+
+The `Vocal removal` workflow plays a test song on a Mac and measures how much voice and music is left.
+
 ## Known limits
 
 - The Mac app is not signed with an Apple developer account, so macOS warns about downloaded copies.
 - If a future macOS stops the Mac helper from seeing songs without an error, Lytra shows "nothing playing" and does not switch to
   asking Spotify and Music.
-- Word timing works in the interface, but the lyrics lookup only fills in line timing so far.
+- Guessed word timing is often off by a few tenths of a second.
 - Linux shows the window but has no song detection yet.
