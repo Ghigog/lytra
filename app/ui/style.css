@@ -1,0 +1,346 @@
+/* Clear liquid glass after the logo: pale water, blue, aqua and violet light.
+   The window is transparent and cannot blur the desktop, so the glass is dense
+   enough by itself for dark ink to read over white paper and over black. */
+
+:root {
+  --ink: #0a2444;
+  --ink-soft: #2c466a;
+  --unsung: #3d587c;
+  --sung: #2a1fbd;
+  --halo: 0 1px 0 rgb(255 255 255 / .75), 0 0 8px rgb(255 255 255 / .55);
+  --lyric: clamp(16px, min(14.5vh, 4.3vw), 46px);
+  font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Helvetica Neue", "Noto Sans", sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--ink);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: default;
+}
+
+/* ---- the glass ---- */
+
+#glass {
+  position: fixed;
+  inset: 4px 4px 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  column-gap: clamp(10px, 2.4vw, 32px);
+  padding: 8px clamp(20px, 3.4vw, 40px) 8px clamp(28px, 3.4vw, 40px);
+  border-radius: clamp(20px, 14vh, 36px);
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(60% 90% at 4% 108%, rgb(72 214 224 / .50), transparent 70%),
+    radial-gradient(50% 80% at 96% 112%, rgb(150 120 255 / .40), transparent 70%),
+    radial-gradient(45% 70% at 78% -20%, rgb(80 170 255 / .34), transparent 70%),
+    linear-gradient(172deg, rgb(249 254 255 / .94), rgb(229 245 254 / .87) 52%, rgb(216 238 253 / .90));
+  box-shadow: 0 2px 5px rgb(4 22 48 / .34), 0 0 1px rgb(4 22 48 / .5);
+}
+
+/* rim: a bright lip inside a thin blue edge, with light gathering at the bottom */
+#glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  border: 1px solid rgb(56 122 188 / .62);
+  box-shadow:
+    inset 0 1px 0 1px rgb(255 255 255 / .95),
+    inset 0 -2px 1px rgb(255 255 255 / .85),
+    inset 0 -9px 14px -4px rgb(52 190 222 / .42),
+    inset 9px 0 16px -10px rgb(60 140 240 / .55),
+    inset -9px 0 16px -10px rgb(140 100 240 / .5);
+}
+
+/* the glossy sheet over the top half */
+#glass::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: 3%;
+  right: 3%;
+  top: 3px;
+  height: 44%;
+  border-radius: clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 50% 50% / clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 36% 36%;
+  background: linear-gradient(rgb(255 255 255 / .92), rgb(255 255 255 / .18));
+}
+
+/* ---- song ---- */
+
+#song {
+  display: flex;
+  align-items: center;
+  gap: clamp(4px, 1vw, 12px);
+  min-width: 0;
+}
+
+#logo {
+  width: clamp(28px, min(25vh, 6vw), 76px);
+  aspect-ratio: 1;
+  flex: none;
+  filter: saturate(1.35) drop-shadow(0 1px 1px rgb(10 50 100 / .35));
+}
+
+#meta { min-width: 0; flex: 1; text-shadow: var(--halo); }
+#title, #artist { text-align: left; } /* right-to-left names stay beside the mark */
+
+#title {
+  font-size: clamp(12.5px, min(10vh, 2.5vw), 30px);
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -.005em;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+#artist {
+  margin-top: 2px;
+  font-size: clamp(11px, min(7.6vh, 1.8vw), 21px);
+  color: var(--ink-soft);
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* In narrow windows the words matter more than the mark. */
+@media (max-width: 560px) {
+  #glass { grid-template-columns: minmax(0, 31%) minmax(0, 1fr); }
+  #song { flex-direction: column; align-items: flex-start; justify-content: center; }
+  #logo { width: 26px; margin-bottom: -2px; }
+  #meta { flex: none; max-width: 100%; }
+  #title { -webkit-line-clamp: 2; }
+}
+
+/* a thin glass seam between the two halves */
+#stage { position: relative; min-width: 0; min-height: 0; }
+#stage::before {
+  content: "";
+  position: absolute;
+  inset-block: 16%;
+  left: calc(clamp(10px, 2.4vw, 32px) / -2 - 1px);
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(transparent, rgb(60 150 215 / .5), rgb(130 110 230 / .4), transparent);
+  box-shadow: 1px 0 0 rgb(255 255 255 / .8);
+}
+
+#stage > * { position: absolute; inset: 0; display: none; }
+body[data-state="synced"] #lines,
+body[data-state="plain"] #plain { display: block; }
+body:is([data-state="loading"], [data-state="notFound"], [data-state="failed"], [data-state="unavailable"]) #notice,
+body[data-state="idle"] #help { display: flex; flex-direction: column; justify-content: center; }
+
+/* ---- synced lines ---- */
+
+#lines { overflow: hidden; font-size: var(--lyric); }
+
+.line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 147%; /* 1 / 0.68: after scaling, the small lines use the whole column */
+  font-size: var(--lyric);
+  font-weight: 700;
+  line-height: 1.24;
+  letter-spacing: -.008em;
+  color: var(--ink-soft);
+  text-align: start;
+  text-shadow: var(--halo);
+  overflow-wrap: anywhere;
+  transform-origin: 0 0;
+  transition: transform .42s cubic-bezier(.22, .8, .25, 1), opacity .42s ease;
+}
+.line[dir="rtl"] { left: auto; right: 0; transform-origin: 100% 0; letter-spacing: 0; line-height: 1.4; }
+.jump .line { transition: none; }
+.line.current { width: 100%; color: var(--ink); }
+.line.overflowing .line-text { max-height: 86vh; overflow: hidden; }
+
+/* word fill: a bright copy in a clipped window that slides in while the copy
+   slides back, so the letters stay still and only the edge moves */
+.group { display: inline-block; max-width: 100%; }
+.word { display: inline-block; position: relative; max-width: 100%; white-space: pre-wrap; }
+.base { display: block; }
+.current .base { color: var(--unsung); }
+.clip {
+  position: absolute;
+  inset: -.12em -.06em;
+  overflow: hidden;
+  visibility: hidden;
+  transform: translateX(-100%);
+}
+.ink {
+  display: block;
+  padding: .12em .06em;
+  color: var(--sung);
+  text-shadow: none;
+  transform: translateX(100%);
+}
+.word[dir="rtl"] .clip { transform: translateX(100%); }
+.word[dir="rtl"] .ink { transform: translateX(-100%); }
+.current .clip { visibility: visible; }
+
+/* ---- plain text ---- */
+
+#plain {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(transparent, #000 14%, #000 86%, transparent);
+}
+#plain-text {
+  padding: .7em 0;
+  font-size: calc(var(--lyric) * .72);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-shadow: var(--halo);
+  transition: transform .8s ease-in-out;
+}
+
+/* ---- messages ---- */
+
+#notice, #help { text-shadow: var(--halo); overflow: hidden; overflow-wrap: anywhere; }
+#notice-head { font-size: calc(var(--lyric) * .8); font-weight: 700; line-height: 1.25; }
+#notice-detail {
+  margin-top: .25em;
+  font-size: clamp(11.5px, min(8vh, 2vw), 19px);
+  line-height: 1.35;
+  color: var(--ink-soft);
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  flex: none;
+}
+#help { list-style: none; gap: .3em; font-size: clamp(12px, min(9vh, 2.3vw), 24px); line-height: 1.3; color: var(--ink-soft); }
+#help li { display: flex; gap: .3em; flex-wrap: wrap; }
+#help li::before {
+  content: "";
+  width: .55em;
+  height: .55em;
+  margin: .38em .3em 0 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff, #62cfe8 45%, #4a6fe0);
+}
+#help b { color: var(--ink); }
+
+/* ---- handle: a glass bead ---- */
+
+#handle {
+  position: fixed;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  cursor: move;
+  touch-action: none;
+}
+body[data-corner="topLeft"] #handle { top: 0; left: 0; }
+body[data-corner="topRight"] #handle { top: 0; right: 0; }
+body[data-corner="bottomRight"] #handle { bottom: 0; right: 0; }
+body[data-corner="bottomLeft"] #handle { bottom: 0; left: 0; }
+/* sit a little inward so the bead rests on the rounded glass */
+body[data-corner^="top"] #handle span { translate: 0 1px; }
+body[data-corner^="bottom"] #handle span { translate: 0 -2px; }
+body[data-corner$="Left"] #handle span { translate: 1px 1px; }
+body[data-corner="bottomLeft"] #handle span { translate: 1px -2px; }
+body[data-corner="topRight"] #handle span { translate: -1px 1px; }
+body[data-corner="bottomRight"] #handle span { translate: -1px -2px; }
+
+#handle span {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background:
+    radial-gradient(60% 40% at 50% 20%, #fff 30%, rgb(255 255 255 / 0) 100%),
+    radial-gradient(circle at 50% 80%, #b9f6ff, #4fb8e8 45%, #3567c4);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 1px 4px 1px rgb(6 30 70 / .5);
+  transition: transform .15s;
+}
+#handle:hover span { transform: scale(1.18); }
+
+body.resizing #handle span {
+  background:
+    radial-gradient(60% 40% at 50% 20%, #fff 30%, rgb(255 255 255 / 0) 100%),
+    radial-gradient(circle at 50% 80%, #ffd6fb, #a266f0 45%, #5526c4);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #7440e0, 0 1px 5px 3px rgb(6 30 70 / .4);
+}
+
+/* ---- resizing ---- */
+
+#edges { display: none; }
+body.resizing #edges { display: block; }
+body.resizing #glass::after { border: 2px solid #7440e0; }
+body.resizing #edges::before {
+  /* grips at the middle of each side */
+  content: "";
+  position: fixed;
+  inset: 3px 3px 5px;
+  pointer-events: none;
+  --grip: linear-gradient(#5a2bd0, #5a2bd0);
+  background:
+    var(--grip) 50% 0 / 34px 4px, var(--grip) 50% 100% / 34px 4px,
+    var(--grip) 0 50% / 4px 28px, var(--grip) 100% 50% / 4px 28px;
+  background-repeat: no-repeat;
+}
+
+[data-edge] { position: fixed; z-index: 2; touch-action: none; }
+[data-edge="n"] { top: 0; left: 14px; right: 14px; height: 14px; cursor: ns-resize; }
+[data-edge="s"] { bottom: 0; left: 14px; right: 14px; height: 14px; cursor: ns-resize; }
+[data-edge="w"] { left: 0; top: 14px; bottom: 14px; width: 14px; cursor: ew-resize; }
+[data-edge="e"] { right: 0; top: 14px; bottom: 14px; width: 14px; cursor: ew-resize; }
+[data-edge="nw"], [data-edge="ne"], [data-edge="se"], [data-edge="sw"] { width: 14px; height: 14px; }
+[data-edge="nw"] { top: 0; left: 0; cursor: nwse-resize; }
+[data-edge="se"] { bottom: 0; right: 0; cursor: nwse-resize; }
+[data-edge="ne"] { top: 0; right: 0; cursor: nesw-resize; }
+[data-edge="sw"] { bottom: 0; left: 0; cursor: nesw-resize; }
+
+/* ---- preferences ---- */
+
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  :root { --ink: #000; --ink-soft: #14213a; --unsung: #3a4658; --sung: #1500a8; --halo: none; }
+  #glass { background: #fff; }
+  #glass::before, #stage::before { display: none; }
+  #glass::after { border: 2px solid #000; box-shadow: none; }
+  .line:not(.current) { font-weight: 600; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line, #plain-text, #handle span { transition: none; }
+}
+
+/* ---- browser demo backdrops (only the demo sets these) ---- */
+
+html[data-demo-bg="white"] {
+  background: repeating-linear-gradient(#fff 0 17px, #c9ccd1 17px 19px, #fff 19px 24px);
+}
+html[data-demo-bg="dark"] {
+  background:
+    radial-gradient(30% 60% at 70% 30%, #3b1d2b, transparent),
+    radial-gradient(40% 80% at 20% 80%, #10283a, transparent),
+    #05070b;
+}
+html[data-demo-bg="photo"] {
+  background:
+    radial-gradient(circle at 18% 25%, #ffd36e 0 7%, transparent 24%),
+    radial-gradient(circle at 63% 75%, #e8506e 0 10%, transparent 32%),
+    conic-gradient(from 210deg at 40% 60%, #14523c, #7fb56a, #e9e2c8, #3b77b5, #16233f, #14523c);
+}
+html[data-demo-bg] body { background: transparent; }

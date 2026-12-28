@@ -3,7 +3,10 @@ name = "lytra-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }

@@ -1,0 +1,192 @@
+//! Where the window can be clicked, and how it changes size. No system calls.
+//! All values are logical pixels.
+
+use serde::{Deserialize, Serialize};
+
+pub const HANDLE_SIZE: f64 = 28.0;
+pub const EDGE_SIZE: f64 = 14.0;
+pub const MIN_WIDTH: f64 = 420.0;
+pub const MIN_HEIGHT: f64 = 120.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+impl Corner {
+    pub fn next(self) -> Self {
+        match self {
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::BottomRight,
+            Self::BottomRight => Self::BottomLeft,
+            Self::BottomLeft => Self::TopLeft,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    N,
+    Ne,
+    E,
+    Se,
+    S,
+    Sw,
+    W,
+    Nw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Whether a point, measured from the window's top left, should take clicks
+/// instead of letting them through.
+pub fn takes_clicks(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    corner: Corner,
+    resizing: bool,
+) -> bool {
+    if x < 0.0 || y < 0.0 || x >= width || y >= height {
+        return false;
+    }
+    let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+    let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+    let in_handle_x = if left {
+        x < HANDLE_SIZE
+    } else {
+        x >= width - HANDLE_SIZE
+    };
+    let in_handle_y = if top {
+        y < HANDLE_SIZE
+    } else {
+        y >= height - HANDLE_SIZE
+    };
+    if in_handle_x && in_handle_y {
+        return true;
+    }
+    resizing
+        && (x < EDGE_SIZE || y < EDGE_SIZE || x >= width - EDGE_SIZE || y >= height - EDGE_SIZE)
+}
+
+/// The window after dragging `edge` by `dx`, `dy`. The opposite edge stays put,
+/// also when the smallest size is reached.
+pub fn resized(start: Rect, edge: Edge, dx: f64, dy: f64) -> Rect {
+    let mut rect = start;
+    match edge {
+        Edge::E | Edge::Ne | Edge::Se => rect.width = (start.width + dx).max(MIN_WIDTH),
+        Edge::W | Edge::Nw | Edge::Sw => {
+            rect.width = (start.width - dx).max(MIN_WIDTH);
+            rect.x = start.x + start.width - rect.width;
+        }
+        Edge::N | Edge::S => {}
+    }
+    match edge {
+        Edge::S | Edge::Se | Edge::Sw => rect.height = (start.height + dy).max(MIN_HEIGHT),
+        Edge::N | Edge::Ne | Edge::Nw => {
+            rect.height = (start.height - dy).max(MIN_HEIGHT);
+            rect.y = start.y + start.height - rect.height;
+        }
+        Edge::E | Edge::W => {}
+    }
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: Rect = Rect {
+        x: 100.0,
+        y: 200.0,
+        width: 800.0,
+        height: 180.0,
+    };
+
+    #[test]
+    fn only_the_handle_takes_clicks() {
+        let hit = |x, y, corner| takes_clicks(x, y, 800.0, 180.0, corner, false);
+        assert!(hit(5.0, 5.0, Corner::TopLeft));
+        assert!(!hit(5.0, 5.0, Corner::TopRight));
+        assert!(hit(795.0, 5.0, Corner::TopRight));
+        assert!(hit(795.0, 175.0, Corner::BottomRight));
+        assert!(hit(5.0, 175.0, Corner::BottomLeft));
+        assert!(!hit(400.0, 90.0, Corner::TopLeft));
+        assert!(!hit(28.0, 5.0, Corner::TopLeft));
+    }
+
+    #[test]
+    fn outside_never_takes_clicks() {
+        for (x, y) in [(-1.0, 5.0), (5.0, -1.0), (800.0, 5.0), (5.0, 180.0)] {
+            for corner in [
+                Corner::TopLeft,
+                Corner::TopRight,
+                Corner::BottomRight,
+                Corner::BottomLeft,
+            ] {
+                assert!(
+                    !takes_clicks(x, y, 800.0, 180.0, corner, true),
+                    "{x} {y} {corner:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edges_take_clicks_only_while_resizing() {
+        for (x, y) in [(400.0, 3.0), (400.0, 177.0), (3.0, 90.0), (797.0, 90.0)] {
+            assert!(!takes_clicks(x, y, 800.0, 180.0, Corner::TopLeft, false));
+            assert!(takes_clicks(x, y, 800.0, 180.0, Corner::TopLeft, true));
+        }
+        assert!(!takes_clicks(
+            400.0,
+            90.0,
+            800.0,
+            180.0,
+            Corner::TopLeft,
+            true
+        ));
+    }
+
+    #[test]
+    fn four_steps_return_to_the_first_corner() {
+        let start = Corner::default();
+        assert_eq!(start.next().next().next().next(), start);
+    }
+
+    #[test]
+    fn resizing_keeps_the_opposite_edge() {
+        let rect = resized(START, Edge::Nw, 50.0, 20.0);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (150.0, 220.0, 750.0, 160.0)
+        );
+        let rect = resized(START, Edge::Se, 50.0, 20.0);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (100.0, 200.0, 850.0, 200.0)
+        );
+        assert_eq!(resized(START, Edge::N, 50.0, 0.0), START);
+    }
+
+    #[test]
+    fn smallest_size_does_not_push_the_window() {
+        let rect = resized(START, Edge::Nw, 5000.0, 5000.0);
+        assert_eq!((rect.width, rect.height), (MIN_WIDTH, MIN_HEIGHT));
+        assert_eq!(rect.x + rect.width, START.x + START.width);
+        assert_eq!(rect.y + rect.height, START.y + START.height);
+    }
+}

@@ -55,9 +55,15 @@ pub enum LyricsState {
     /// No song.
     None,
     Loading,
-    Synced { lines: Vec<LyricLine> },
-    Plain { text: String },
+    Synced {
+        lines: Vec<LyricLine>,
+    },
+    Plain {
+        text: String,
+    },
     NotFound,
     /// The lookup itself failed, for example with no connection.
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }

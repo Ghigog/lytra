@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createClock, lineIndexAt, nextLineStart, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
+
+const lines = [{ startMs: 1000 }, { startMs: 3000 }, { startMs: 7000 }];
+
+test('current and next line', () => {
+  assert.equal(lineIndexAt(lines, 0), -1);
+  assert.equal(lineIndexAt(lines, 1000), 0);
+  assert.equal(lineIndexAt(lines, 6999), 1);
+  assert.equal(lineIndexAt(lines, 99999), 2);
+  assert.equal(lineIndexAt([], 5), -1);
+  assert.equal(nextLineStart(lines, 0), 1000);
+  assert.equal(nextLineStart(lines, 3000), 7000);
+  assert.equal(nextLineStart(lines, 8000), null);
+});
+
+test('word progress', () => {
+  const words = [{ startMs: 100, endMs: 300 }, { startMs: 400, endMs: 400 }];
+  assert.equal(wordFraction(words[0], 0), 0);
+  assert.equal(wordFraction(words[0], 200), 0.5);
+  assert.equal(wordFraction(words[0], 900), 1);
+  assert.equal(wordFraction(words[1], 401), 1);
+  assert.deepEqual(wordAt(words, 50), { index: -1, fraction: 0 });
+  assert.deepEqual(wordAt(words, 250), { index: 0, fraction: 0.75 });
+});
+
+test('spacing comes from the line text', () => {
+  const w = (...t) => t.map((text) => ({ text, startMs: 0, endMs: 1 }));
+  assert.deepEqual(segmentLine('paper boats', w('paper ', 'boats')).map((s) => s.sep), ['', ' ']);
+  assert.deepEqual(segmentLine('夜の海', w('夜', 'の', '海')).map((s) => s.sep), ['', '', '']);
+  assert.deepEqual(segmentLine('lantern', w('lan', 'tern')).map((s) => s.sep), ['', '']);
+  assert.deepEqual(segmentLine('', w('a', 'b')).map((s) => s.sep), ['', ' ']);
+});
+
+const song = (positionMs, extra = {}) => ({ title: 'a', artist: 'b', album: '', durationMs: 60000, playing: true, positionMs, ...extra });
+
+test('clock interpolates, ignores jitter and snaps on seeks', () => {
+  let t = 0;
+  const clock = createClock(() => t);
+  assert.equal(clock.update(song(1000)), 'new');
+  t = 2000;
+  assert.equal(clock.position(), 3000);
+  assert.equal(clock.update(song(3100)), 'steady');
+  assert.equal(clock.position(), 3000);
+  assert.equal(clock.update(song(2900)), 'steady');
+  assert.equal(clock.update(song(3150)), 'seek');
+  assert.equal(clock.position(), 3150);
+  assert.equal(clock.update(song(500)), 'seek');
+  assert.equal(clock.position(), 500);
+});
+
+test('small errors do not accumulate past the threshold', () => {
+  let t = 0;
+  const clock = createClock(() => t);
+  clock.update(song(0));
+  for (let i = 1; i <= 10; i++) {
+    t = i * 2000;
+    clock.update(song(i * 2060));
+    assert.ok(Math.abs(clock.position() - i * 2060) < 150);
+  }
+});
+
+test('pause, seek while paused, resume, new song, end of song', () => {
+  let t = 0;
+  const clock = createClock(() => t);
+  clock.update(song(1000));
+  t = 500;
+  assert.equal(clock.update(song(1490, { playing: false })), 'pause');
+  t = 5000;
+  assert.equal(clock.position(), 1490);
+  assert.equal(clock.update(song(1530, { playing: false })), 'seek');
+  assert.equal(clock.update(song(1530)), 'play');
+  assert.equal(clock.update(song(0, { title: 'c' })), 'new');
+  t = 999999;
+  assert.equal(clock.position(), 60000);
+});

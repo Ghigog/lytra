@@ -1,1 +1,138 @@
-fn main() {}
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod geometry;
+mod overlay;
+mod platform;
+mod tray;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use lytra_core::lrclib::LrclibClient;
+use lytra_core::session::Session;
+use lytra_core::{LyricsState, SourceEvent};
+use lytra_song_source::{SourceConfig, SourceHandle};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+use overlay::{Overlay, OverlayState};
+
+/// What the interface needs when it starts or reloads.
+#[derive(Serialize)]
+struct Snapshot {
+    song: SourceEvent,
+    lyrics: LyricsState,
+    overlay: OverlayState,
+    sample: bool,
+}
+
+struct Playback {
+    song: Mutex<SourceEvent>,
+    session: Session,
+    source: Mutex<Option<SourceHandle>>,
+}
+
+/// Whether the built-in sample song is on. It shows word-by-word highlighting.
+pub struct Sample(AtomicBool);
+
+impl Sample {
+    pub fn is_on(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+pub fn set_sample(app: &AppHandle, on: bool) {
+    app.state::<Sample>().0.store(on, Ordering::Relaxed);
+    let _ = app.emit("sample", on);
+}
+
+#[tauri::command]
+fn snapshot(
+    playback: State<'_, Playback>,
+    overlay: State<'_, Overlay>,
+    sample: State<'_, Sample>,
+) -> Snapshot {
+    Snapshot {
+        song: playback
+            .song
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+        lyrics: playback.session.lyrics(),
+        overlay: overlay.state(),
+        sample: sample.is_on(),
+    }
+}
+
+fn start_playback(app: &AppHandle) {
+    let lyrics_app = app.clone();
+    app.manage(Playback {
+        song: Mutex::new(SourceEvent::Idle),
+        session: Session::new(Arc::new(LrclibClient::new()), move |state| {
+            let _ = lyrics_app.emit("lyrics", state);
+        }),
+        source: Mutex::new(None),
+    });
+    let mac_adapter_dir = app.path().resource_dir().ok().map(|dir| dir.join("mac"));
+    let song_app = app.clone();
+    let handle = lytra_song_source::start(SourceConfig { mac_adapter_dir }, move |event| {
+        let playback = song_app.state::<Playback>();
+        *playback.song.lock().unwrap_or_else(PoisonError::into_inner) = event.clone();
+        let _ = song_app.emit("song", &event);
+        playback.session.handle_event(&event);
+    });
+    let playback = app.state::<Playback>();
+    *playback
+        .source
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                overlay::place(&window);
+                let _ = platform::show(&window);
+            }
+        }))
+        .manage(Overlay::default())
+        .manage(Sample(AtomicBool::new(
+            std::env::args().any(|arg| arg == "--sample"),
+        )))
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            overlay::start_drag,
+            overlay::toggle_resizing,
+            overlay::next_corner,
+            overlay::resize_begin,
+            overlay::resize_by,
+            overlay::resize_end,
+        ]);
+    #[cfg(target_os = "macos")]
+    let app = app.plugin(tauri_nspanel::init());
+    app.setup(|app| {
+        let window = app.get_webview_window("main").expect("the lyrics window");
+        platform::prepare(app, &window)?;
+        tray::create(app)?;
+        start_playback(app.handle());
+        overlay::place(&window);
+        platform::show(&window)?;
+        overlay::watch_cursor(app.handle().clone());
+        Ok(())
+    })
+    .build(tauri::generate_context!())
+    .expect("Lytra could not start")
+    .run(|app, event| {
+        if let RunEvent::Exit = event {
+            // Ends song detection and its helper process.
+            let playback = app.state::<Playback>();
+            let source = playback
+                .source
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            drop(source);
+        }
+    });
+}

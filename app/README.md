@@ -11,8 +11,8 @@ The replacement for the Godot app in the repository root. See PRD 0. Godot ignor
 
 ## How the parts talk
 
-Song source to app: `lytra_song_source::start(sink) -> SourceHandle`. `sink` is
-`impl Fn(SourceEvent) + Send + Sync + 'static`, called whenever something changes and at
+Song source to app: `lytra_song_source::start(config, sink) -> SourceHandle`. `config` says where
+the bundled Mac helper is. `sink` is `impl Fn(SourceEvent) + Send + Sync + 'static`, called whenever something changes and at
 least every 2 seconds while a song plays. Dropping the handle stops detection.
 
 App to interface, as Tauri events. Payloads are the JSON form of the types in `crates/core/src/types.rs`:
@@ -22,12 +22,13 @@ App to interface, as Tauri events. Payloads are the JSON form of the types in `c
 | `song` | `SourceEvent` |
 | `lyrics` | `LyricsState` |
 | `overlay` | `{ "corner": "topLeft" \| "topRight" \| "bottomRight" \| "bottomLeft", "resizing": bool }` |
+| `sample` | `true` or `false`: show the built-in sample song |
 
 Interface to app, as Tauri commands:
 
 | Command | Arguments | Does |
 | --- | --- | --- |
-| `snapshot` | none | Returns `{ song, lyrics, overlay }`. Call once after listening to events. |
+| `snapshot` | none | Returns `{ song, lyrics, overlay, sample }`. Call once after listening to events. |
 | `start_drag` | none | Moves the window with the pointer |
 | `toggle_resizing` | none | Turns edge resizing on or off |
 | `next_corner` | none | Moves the handle to the next corner, clockwise |

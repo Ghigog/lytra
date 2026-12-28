@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lytra</title>
+  <link rel="icon" href="logo.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body data-state="idle" data-corner="topLeft">
+  <main id="glass">
+    <section id="song">
+      <img id="logo" src="logo.png" alt="" draggable="false">
+      <div id="meta">
+        <h1 id="title" dir="auto">Lytra</h1>
+        <p id="artist" dir="auto"></p>
+      </div>
+    </section>
+    <section id="stage">
+      <div id="lines"></div>
+      <div id="plain"><p id="plain-text" dir="auto"></p></div>
+      <div id="notice">
+        <p id="notice-head" dir="auto"></p>
+        <p id="notice-detail" dir="auto"></p>
+      </div>
+      <ul id="help">
+        <li><b>Drag</b> the bead to move</li>
+        <li><b>Click</b> it to resize</li>
+        <li><b>Right-click</b> it to change corner</li>
+      </ul>
+    </section>
+  </main>
+  <div id="edges">
+    <div data-edge="n"></div><div data-edge="e"></div><div data-edge="s"></div><div data-edge="w"></div>
+    <div data-edge="nw"></div><div data-edge="ne"></div><div data-edge="se"></div><div data-edge="sw"></div>
+  </div>
+  <div id="handle" role="button" aria-label="Move, resize or change corner"><span></span></div>
+</body>
+</html>
