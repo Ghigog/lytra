@@ -21,7 +21,7 @@ jobs:
   # One job, because GitHub often has few Macs free.
   mac:
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -43,37 +43,9 @@ jobs:
       - name: Take the voice out of what another app is playing
         if: success() || failure()
         run: scripts/ci/vocals/live.sh /tmp/vocals /tmp/model/*.mlpackage
-<<<<<<< HEAD
       - name: Score singing along with what another app is playing
         if: success() || failure()
         run: scripts/ci/vocals/score.sh /tmp/vocals /tmp/model/*.mlpackage
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: vocals, path: /tmp/vocals, if-no-files-found: ignore }
-
-  # Longer than a song, and with the model held up or hanging.
-  steady:
-    runs-on: macos-26
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: "six minutes", seconds: 360, stall: "" }
-          - { name: "stalls, then recovers or gives the original back", seconds: 60, stall: "20:7" }
-          - { name: "hangs", seconds: 60, stall: "20:9999" }
-    name: steady (${{ matrix.name }})
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: app }
-      - run: scripts/build-mac-vocals.sh
-      - uses: actions/cache@v5
-        with: { path: /tmp/model, key: "vocals-model-${{ hashFiles('app/crates/vocals/src/model.rs') }}" }
-      - run: LYTRA_MODEL_DIR=/tmp/model cargo test -q --locked -p lytra-vocals -- --ignored --nocapture
-      - run: scripts/ci/vocals/file.sh /tmp/vocals /tmp/model/*.mlpackage
-      - run: scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage ${{ matrix.seconds }} ${{ matrix.stall }}
-=======
       - name: Play on for longer than a song
         if: success() || failure()
         run: scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 360
@@ -83,4 +55,3 @@ jobs:
       - name: Let the model hang
         if: success() || failure()
         run: scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 60 20:9999
->>>>>>> 27c86a0577ff1371e1cf8530f717e32de5ff42fa
