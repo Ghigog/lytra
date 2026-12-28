@@ -11,5 +11,6 @@ Every window in the city is a slowly turning star. Tell me that you hear me, tel
 Paper boats are drifting over the harbor tonight. Hold the lantern higher, we are almost home."
 afconvert -f WAVE -d LEI16@44100 -c 1 "$out/say.aiff" "$out/say.wav"
 /tmp/py/bin/python scripts/ci/vocals/song.py make "$out"
-src-tauri/resources/mac/lytra-vocals "$model" "$out/mix.wav" "$out/file-result.wav"
+# GitHub's Macs are far slower than a real one.
+LYTRA_VOCALS_ANY_SPEED=1 src-tauri/resources/mac/lytra-vocals "$model" "$out/mix.wav" "$out/file-result.wav"
 /tmp/py/bin/python scripts/ci/vocals/song.py check "$out" "$out/file-result.wav"

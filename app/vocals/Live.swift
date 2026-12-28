@@ -190,7 +190,7 @@ final class Live {
         where_ = address(kAudioDevicePropertyNominalSampleRate)
         try check(AudioObjectGetPropertyData(aggregate, &where_, 0, nil, &size, &rate), "Reading the sample rate")
 
-        let captured = Ring(size: Int(rate * 20)), cleaned = Ring(size: Int(rate * 20))
+        let captured = Ring(size: Int(rate * 40)), cleaned = Ring(size: Int(rate * 40))
         let toModel = try Resampler(from: rate, to: VoiceModel.sampleRate)
         let toOutput = try Resampler(from: VoiceModel.sampleRate, to: rate)
         // `cleaned` starts with the oldest sound that a hop returns, which is

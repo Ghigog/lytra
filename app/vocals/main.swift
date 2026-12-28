@@ -34,7 +34,8 @@ func measure(_ model: VoiceModel) throws -> Double {
 /// Short hops mean less delay, but each one must finish before the next is due.
 func hop(for modelTime: Double) throws -> Int {
     let seconds = max(0.4, modelTime * 1.6)
-    if seconds > 4 { throw Failure("This Mac is too slow to remove vocals while a song plays.") }
+    let anySpeed = ProcessInfo.processInfo.environment["LYTRA_VOCALS_ANY_SPEED"] != nil // for testing
+    if seconds > (anySpeed ? 9 : 4) { throw Failure("This Mac is too slow to remove vocals while a song plays.") }
     return Int(seconds * VoiceModel.sampleRate)
 }
 

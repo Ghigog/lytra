@@ -51,6 +51,7 @@ def align(recording, reference):
 def levels(folder, path):
     """How loud voice and music are in the recording, in dB against the original song."""
     recording = read(path)
+    print(f"loudest sample {np.abs(recording).max():.4f}, {len(recording) / RATE:.1f} s")
     voice, music = read(f"{folder}/voice.wav"), read(f"{folder}/music.wav")
     delay = align(recording, music)
     recording = np.concatenate([np.zeros(max(0, -delay)), recording[max(0, delay):]])[: len(music)]
