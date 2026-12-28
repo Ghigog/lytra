@@ -76,7 +76,7 @@ pub fn move_handle(app: &AppHandle) {
 pub fn place(window: &WebviewWindow) {
     let (Ok(Some(monitor)), Ok(size), Ok(scale)) = (
         window.primary_monitor(),
-        window.outer_size(),
+        window.inner_size(),
         window.scale_factor(),
     ) else {
         return;
