@@ -48,7 +48,7 @@ function Shot($name) {
 }
 function Rect { $r = New-Object Win+Rect; [Win]::GetWindowRect($script:w, [ref] $r) | Out-Null; $r }
 function Hover($x, $y) { [Win]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 600 }
-function Drag($x, $y, $dx, $dy) {
+function Drag([int] $x, [int] $y, [int] $dx, [int] $dy) {
   Hover $x $y
   [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
   foreach ($i in 1..20) { [Win]::SetCursorPos($x + $dx * $i / 20, $y + $dy * $i / 20) | Out-Null; Start-Sleep -Milliseconds 30 }
