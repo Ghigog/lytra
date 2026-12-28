@@ -11,7 +11,7 @@ helper=src-tauri/resources/mac/lytra-vocals
 command -v /tmp/record > /dev/null || . scripts/ci/vocals/setup-mac.sh
 
 mkfifo /tmp/hold; exec 3<> /tmp/hold
-LYTRA_VOCALS_ANY_SPEED=1 LYTRA_VOCALS_STALL=$stall "$helper" "$model" < /tmp/hold > "$out/long.log" 2>&1 & helper_pid=$!
+LYTRA_VOCALS_ANY_SPEED=1 LYTRA_VOCALS_STALL=$stall LYTRA_VOCALS_TRACE=1 "$helper" "$model" < /tmp/hold > "$out/long.log" 2>&1 & helper_pid=$!
 for _ in $(seq 100); do grep -qE '"(on|failed)"' "$out/long.log" && break; sleep 1; done
 (while :; do afplay "$out/mix.wav"; done) & player=$!
 sleep 12 # longer than the delay
@@ -19,5 +19,7 @@ sleep 12 # longer than the delay
 kill $player; pkill afplay || true
 kill $helper_pid 2>/dev/null && echo "helper: still running" || echo "helper: had ended"
 exec 3>&-
-echo "-- helper said:"; sort "$out/long.log" | uniq -c | sort -rn | head -20; tail -3 "$out/long.log"
+echo "-- helper said:"; grep -v trace "$out/long.log" || true
+echo "-- quiet moments, by stage:"; grep trace "$out/long.log" | grep -E '"(in|out|level)":"0\.0(0|10)' | head -60 || true
+echo "-- last levels:"; grep trace "$out/long.log" | tail -4
 /tmp/py/bin/python scripts/ci/vocals/song.py steady "$out/long.wav"

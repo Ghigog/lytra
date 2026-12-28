@@ -243,6 +243,7 @@ final class Live {
                             try toOutput.convert(remover.process((Array(waiting.left[..<hop]), Array(waiting.right[..<hop]))))
                         }
                         let took = uptime() - began
+                        Trace.hop(Array(waiting.left[..<hop]), out.left, took)
                         // Falls slowly, so that one slow hop is remembered for a while.
                         longest.withLock { $0 = max(took, $0 * 0.9) }
                         waiting.left.removeFirst(hop)
@@ -287,6 +288,7 @@ final class Live {
                 to[i * channels] = l
                 if channels > 1 { to[i * channels + 1] = r } else { other?[i] = r }
             }
+            Trace.played(to, frames * channels, captured.written, cleaned.written, start)
             played += frames
         }, "Preparing playback")
         thread.start()
@@ -326,5 +328,32 @@ enum Stall {
         guard let plan, plan.count == 2, !over, uptime() - start > plan[0] else { return }
         over = true
         Thread.sleep(forTimeInterval: plan[1])
+    }
+}
+
+/// For testing: with LYTRA_VOCALS_TRACE set, reports how loud the sound is at each stage.
+enum Trace {
+    static let on = ProcessInfo.processInfo.environment["LYTRA_VOCALS_TRACE"] != nil
+    private static let begin = uptime()
+    // Only used by the output's own queue.
+    nonisolated(unsafe) private static var sum: Float = 0
+    nonisolated(unsafe) private static var count = 0
+
+    private static func text(_ x: Double) -> String { String(format: "%.4f", x) }
+
+    static func hop(_ mix: [Float], _ out: [Float], _ took: Double) {
+        guard on else { return }
+        let level = { (x: [Float]) in text(Double(x.reduce(0) { $0 + $1 * $1 } / Float(max(x.count, 1))).squareRoot()) }
+        report(["state": "trace-hop", "at": text(uptime() - begin), "in": level(mix), "out": level(out), "took": text(took)])
+    }
+
+    static func played(_ sound: UnsafePointer<Float>, _ samples: Int, _ captured: Int, _ cleaned: Int, _ start: Int) {
+        guard on else { return }
+        for i in 0..<samples { sum += sound[i] * sound[i] }
+        count += samples
+        guard count >= 96_000 else { return }
+        report(["state": "trace-played", "at": text(uptime() - begin), "level": text(Double(sum / Float(count)).squareRoot()),
+                "captured": captured, "cleaned": cleaned, "start": start])
+        (sum, count) = (0, 0)
     }
 }
