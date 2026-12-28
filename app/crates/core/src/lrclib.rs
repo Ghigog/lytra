@@ -9,6 +9,9 @@
 //! 3. `/api/search`, accepting only the same title and artist within
 //!    [`SEARCH_TOLERANCE_S`].
 //!
+//! 4. When the synced result has no word timing, one more `/api/search` for the
+//!    same recording with word timing. If that fails, the synced result stands.
+//!
 //! A network error or unexpected status stops the lookup.
 
 use std::time::Duration;
@@ -17,6 +20,7 @@ use serde::Deserialize;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::lrc;
+use crate::lyricsfile;
 use crate::names::{self, Candidate};
 use crate::types::{LyricLine, LyricsState};
 
@@ -117,6 +121,26 @@ struct Record {
     plain_lyrics: Option<String>,
     #[serde(default)]
     synced_lyrics: Option<String>,
+    #[serde(default)]
+    has_word_sync: Option<bool>,
+    /// LRCLIB's own format, the only one with word timing.
+    #[serde(default)]
+    lyricsfile: Option<String>,
+}
+
+impl Record {
+    fn timed_words(&self) -> Option<Vec<LyricLine>> {
+        self.has_word_sync
+            .unwrap_or(false)
+            .then_some(self.lyricsfile.as_deref())
+            .flatten()
+            .and_then(lyricsfile::parse)
+            .filter(|lines| has_words(lines))
+    }
+}
+
+fn has_words(lines: &[LyricLine]) -> bool {
+    lines.iter().any(|line| !line.words.is_empty())
 }
 
 /// The best result so far that is not synced lyrics.
@@ -130,7 +154,9 @@ impl Fallback {
     /// Returns synced lines if the record has usable ones; otherwise keeps
     /// what else it offers.
     fn take(&mut self, record: &Record, timings_fit: bool) -> Option<LyricsState> {
-        let lines = record.synced_lyrics.as_deref().map(lrc::parse);
+        let lines = record
+            .timed_words()
+            .or_else(|| record.synced_lyrics.as_deref().map(lrc::parse));
         let lines = lines.filter(|l| l.iter().any(|line| !line.text.is_empty()));
         if let Some(lines) = lines {
             if timings_fit {
@@ -306,12 +332,34 @@ impl<H: HttpClient> LrclibClient<H> {
         }
         Ok(None)
     }
+
+    /// Word timing for the same recording from another record. Needs the
+    /// length, because a live or extended version has the same names.
+    fn find_words(&self, song: &SongQuery) -> Option<Vec<LyricLine>> {
+        let duration = song.duration_ms as f64 / 1000.0;
+        if duration < 1.0 {
+            return None;
+        }
+        let distance = |record: &Record| (record.duration.unwrap_or(0.0) - duration).abs();
+        let candidate = names::candidates(&song.title, &song.artist)
+            .into_iter()
+            .find(|c| !c.guess && !c.artist.is_empty() && !c.title.is_empty())?;
+        let mut records = self.search(&candidate).ok()?;
+        records.retain(|r| matches(&candidate, r) && distance(r) <= SEARCH_TOLERANCE_S);
+        records.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        records.iter().find_map(Record::timed_words)
+    }
 }
 
 impl<H: HttpClient> LyricsLookup for LrclibClient<H> {
     fn lookup(&self, song: &SongQuery, wanted: &dyn Fn() -> bool) -> LyricsState {
         let mut fallback = Fallback::default();
         match self.find(song, wanted, &mut fallback) {
+            Ok(Some(LyricsState::Synced { lines })) if !has_words(&lines) && wanted() => {
+                LyricsState::Synced {
+                    lines: self.find_words(song).unwrap_or(lines),
+                }
+            }
             Ok(Some(found)) => found,
             Ok(None) => fallback.finish().unwrap_or(LyricsState::NotFound),
             Err(message) => fallback.finish().unwrap_or(LyricsState::Failed { message }),
@@ -442,16 +490,69 @@ mod tests {
 
     const SYNCED: &str = "[00:01.00]paper boats\n[00:02.00]tin moon";
 
+    /// A record with word timing for one line, `text`.
+    fn word_record(duration: f64, text: &str) -> serde_json::Value {
+        let mut r = record(duration, Some(SYNCED), None);
+        r["hasWordSync"] = json!(true);
+        r["lyricsfile"] = json!(format!(
+            "lines:\n- text: {text}\n  start_ms: 900\n  words:\n  - text: {text}\n    start_ms: 900\n"
+        ));
+        r
+    }
+
+    fn first_word(state: LyricsState) -> Option<String> {
+        match state {
+            LyricsState::Synced { lines } => lines[0].words.first().map(|w| w.text.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
-    fn exact_synced_match_takes_one_request() {
-        let c = client(|_, _| reply(200, record(200.0, Some(SYNCED), None)));
+    fn exact_match_with_word_timing_takes_one_request() {
+        let c = client(|_, _| reply(200, word_record(200.0, "boats")));
         let state = c.lookup(&song(200_400), &|| true);
-        assert!(matches!(state, LyricsState::Synced { lines } if lines.len() == 2));
+        assert_eq!(first_word(state).as_deref(), Some("boats"));
         let calls = c.http.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "/api/get");
         assert_eq!(param(&calls[0].1, "album_name"), Some("Tin Moon"));
         assert_eq!(param(&calls[0].1, "duration"), Some("200"));
+    }
+
+    #[test]
+    fn word_timing_may_come_from_another_record_of_the_same_length() {
+        let c = client(|path, _| match path {
+            "/api/get" => reply(200, record(200.0, Some(SYNCED), None)),
+            _ => reply(
+                200,
+                json!([word_record(230.0, "live"), word_record(201.0, "studio")]),
+            ),
+        });
+        let state = c.lookup(&song(200_000), &|| true);
+        assert_eq!(first_word(state).as_deref(), Some("studio"));
+        // Without a length there is no telling versions apart.
+        assert_eq!(first_word(c.lookup(&song(0), &|| true)), None);
+    }
+
+    #[test]
+    fn line_timing_stands_when_the_search_for_words_fails() {
+        let c = client(|path, _| match path {
+            "/api/get" => reply(200, record(200.0, Some(SYNCED), None)),
+            _ => Err("offline".into()),
+        });
+        let state = c.lookup(&song(200_000), &|| true);
+        assert!(matches!(state, LyricsState::Synced { lines } if lines.len() == 2));
+    }
+
+    #[test]
+    fn an_unreadable_lyricsfile_falls_back_to_line_timing() {
+        let c = client(|_, _| {
+            let mut r = word_record(200.0, "boats");
+            r["lyricsfile"] = json!("lines: [");
+            reply(200, r)
+        });
+        let state = c.lookup(&song(0), &|| true);
+        assert!(matches!(state, LyricsState::Synced { lines } if lines.len() == 2));
     }
 
     #[test]

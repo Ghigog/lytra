@@ -24,3 +24,22 @@ fn lrclib_answers_a_known_song() {
         "not found, or the request failed"
     );
 }
+
+#[test]
+#[ignore = "talks to lrclib.net"]
+fn lrclib_has_word_timing_for_a_known_song() {
+    let state = LrclibClient::new().lookup(
+        &SongQuery {
+            title: "Digital Love".into(),
+            artist: "Daft Punk".into(),
+            album: "Discovery".into(),
+            duration_ms: 301_000,
+        },
+        &|| true,
+    );
+    let LyricsState::Synced { lines } = state else {
+        panic!("no synced lyrics");
+    };
+    let timed = lines.iter().filter(|line| line.words.len() > 1).count();
+    assert!(timed > 10, "only {timed} lines have word timing");
+}
