@@ -35,6 +35,9 @@ pub(crate) struct Tracker {
     /// The position was `anchor_position_ms` at time `anchor_at_ms`.
     anchor_position_ms: u64,
     anchor_at_ms: i64,
+    /// The timeline still belongs to the song before.
+    stale: bool,
+    stale_duration: bool,
 }
 
 impl Tracker {
@@ -43,13 +46,33 @@ impl Tracker {
     /// Players often report a pause or a resume before, or without, a new
     /// position. The old position and timestamp would then be wrong, so the
     /// position is carried over from the moment the change was seen.
-    pub fn update(&mut self, sample: Sample, now_ms: i64) -> NowPlaying {
-        let new_reading = self.last.as_ref().is_none_or(|last| {
-            !last.same_song(&sample)
-                || last.position_ms != sample.position_ms
-                || last.updated_at_ms != sample.updated_at_ms
+    ///
+    /// Windows reports a new title before its timeline. Until that arrives, the
+    /// new song counts from the start and its length is unknown.
+    pub fn update(&mut self, mut sample: Sample, now_ms: i64) -> NowPlaying {
+        let new_song = self
+            .last
+            .as_ref()
+            .is_none_or(|last| !last.same_song(&sample));
+        let same_timeline = self.last.as_ref().is_some_and(|last| {
+            last.position_ms == sample.position_ms && last.updated_at_ms == sample.updated_at_ms
         });
-        if new_reading {
+        if new_song || !same_timeline {
+            self.stale = same_timeline && sample.updated_at_ms.is_some();
+            self.stale_duration = self.stale
+                && self
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| last.duration_ms == sample.duration_ms);
+        }
+        let reported_duration = sample.duration_ms;
+        if self.stale_duration {
+            sample.duration_ms = 0;
+        }
+        if new_song && self.stale {
+            self.anchor_position_ms = 0;
+            self.anchor_at_ms = now_ms;
+        } else if new_song || !same_timeline {
             self.anchor_position_ms = sample.position_ms.unwrap_or(0);
             self.anchor_at_ms = sample
                 .updated_at_ms
@@ -69,6 +92,8 @@ impl Tracker {
             duration_ms: sample.duration_ms,
             playing: sample.playing,
         };
+        // Kept as reported, to notice when it changes.
+        sample.duration_ms = reported_duration;
         self.last = Some(sample);
         now_playing
     }
@@ -222,6 +247,23 @@ mod tests {
         assert_eq!(tracker.update(s.clone(), T0 + 4_000).position_ms, 4_000);
         s.title = "Next".into();
         assert_eq!(tracker.update(s, T0 + 5_000).position_ms, 0);
+    }
+
+    #[test]
+    fn a_new_title_before_its_timeline_starts_from_zero() {
+        let mut tracker = Tracker::default();
+        tracker.update(sample(180_000, T0), T0);
+        let mut next = sample(180_000, T0);
+        next.title = "Next".into();
+        let now = tracker.update(next.clone(), T0 + 1_000);
+        assert_eq!((now.position_ms, now.duration_ms), (0, 0));
+        let now = tracker.update(next.clone(), T0 + 1_500);
+        assert_eq!((now.position_ms, now.duration_ms), (500, 0));
+        next.position_ms = Some(900);
+        next.updated_at_ms = Some(T0 + 1_900);
+        next.duration_ms = 240_000;
+        let now = tracker.update(next, T0 + 2_000);
+        assert_eq!((now.position_ms, now.duration_ms), (1_000, 240_000));
     }
 
     #[test]

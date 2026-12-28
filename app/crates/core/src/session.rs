@@ -1,6 +1,6 @@
 //! Follows the current song and looks its lyrics up in the background.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -11,6 +11,11 @@ use crate::types::{LyricsState, NowPlaying, SourceEvent};
 
 /// Shortest time between two attempts for a song whose lookup failed.
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Wait before asking, so skipping through songs asks only for the last one,
+/// and so a player has time to report the length after the title.
+const SETTLE: Duration = Duration::from_millis(300);
+/// A length that changes by more than this is a different answer.
+const SAME_LENGTH_MS: u64 = 2000;
 const CACHE_SIZE: usize = 16;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -27,14 +32,25 @@ struct SongKey {
 
 struct Cached {
     key: SongKey,
+    /// The length that was asked for.
+    duration_ms: u64,
     result: LyricsState,
     at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Request {
+    key: SongKey,
+    duration_ms: u64,
+    number: u64,
 }
 
 struct State {
     current: Option<SongKey>,
     shown: LyricsState,
-    in_flight: HashSet<SongKey>,
+    /// The newest lookup. Older ones stop at their next step.
+    in_flight: Option<Request>,
+    requests: u64,
     /// Most recently used last.
     cache: VecDeque<Cached>,
 }
@@ -59,19 +75,27 @@ impl Shared {
         }
     }
 
-    fn finish(&self, key: SongKey, result: LyricsState) {
+    fn wants(&self, request: &Request) -> bool {
+        self.lock().in_flight.as_ref() == Some(request)
+    }
+
+    fn finish(&self, request: Request, result: LyricsState) {
         let mut state = self.lock();
-        state.in_flight.remove(&key);
-        state.cache.retain(|c| c.key != key);
+        if state.in_flight.as_ref() != Some(&request) {
+            return;
+        }
+        state.in_flight = None;
+        state.cache.retain(|c| c.key != request.key);
         state.cache.push_back(Cached {
-            key: key.clone(),
+            key: request.key.clone(),
+            duration_ms: request.duration_ms,
             result: result.clone(),
             at: (self.clock)(),
         });
         while state.cache.len() > CACHE_SIZE {
             state.cache.pop_front();
         }
-        if state.current.as_ref() == Some(&key) {
+        if state.current.as_ref() == Some(&request.key) {
             self.show(&mut state, result);
         }
     }
@@ -92,7 +116,10 @@ impl Session {
         let spawn = |job: Job| {
             thread::Builder::new()
                 .name("lyrics-lookup".into())
-                .spawn(job)
+                .spawn(move || {
+                    thread::sleep(SETTLE);
+                    job();
+                })
                 .map(drop)
         };
         Self::build(
@@ -112,7 +139,8 @@ impl Session {
         let state = State {
             current: None,
             shown: LyricsState::None,
-            in_flight: HashSet::new(),
+            in_flight: None,
+            requests: 0,
             cache: VecDeque::new(),
         };
         Self {
@@ -151,32 +179,40 @@ impl Session {
         let changed = state.current.as_ref() != Some(&key);
         state.current = Some(key.clone());
 
-        if state.in_flight.contains(&key) {
-            self.shared.show(&mut state, LyricsState::Loading);
-            return;
-        }
-        let now = (self.shared.clock)();
-        if let Some(index) = state.cache.iter().position(|c| c.key == key) {
-            let entry = &state.cache[index];
-            let retry = matches!(entry.result, LyricsState::Failed { .. })
-                && now.saturating_duration_since(entry.at) >= RETRY_AFTER;
-            if !retry {
+        if let Some(running) = &state.in_flight {
+            if running.key == key && same_length(running.duration_ms, song.duration_ms) {
                 if changed {
-                    if let Some(entry) = state.cache.remove(index) {
-                        let result = entry.result.clone();
-                        state.cache.push_back(entry);
-                        self.shared.show(&mut state, result);
-                    }
+                    self.shared.show(&mut state, LyricsState::Loading);
                 }
                 return;
             }
-        } else if !changed && state.shown != LyricsState::None {
-            // Already answered, but pushed out of the cache since.
-            return;
+        }
+        let now = (self.shared.clock)();
+        let known = state.cache.iter().position(|c| c.key == key);
+        if let Some(entry) = known.and_then(|index| state.cache.remove(index)) {
+            let retry = matches!(entry.result, LyricsState::Failed { .. })
+                && now.saturating_duration_since(entry.at) >= RETRY_AFTER;
+            let done = !retry && same_length(entry.duration_ms, song.duration_ms);
+            let result = entry.result.clone();
+            state.cache.push_back(entry);
+            if changed {
+                self.shared.show(&mut state, result);
+            }
+            if done {
+                return;
+            }
+            // Otherwise what is shown stays until the better answer arrives.
+        } else {
+            self.shared.show(&mut state, LyricsState::Loading);
         }
 
-        state.in_flight.insert(key.clone());
-        self.shared.show(&mut state, LyricsState::Loading);
+        state.requests += 1;
+        let request = Request {
+            key,
+            duration_ms: song.duration_ms,
+            number: state.requests,
+        };
+        state.in_flight = Some(request.clone());
         drop(state);
 
         let query = SongQuery {
@@ -186,16 +222,26 @@ impl Session {
             duration_ms: song.duration_ms,
         };
         let shared = Arc::clone(&self.shared);
-        let job_key = key.clone();
+        let asked = request.clone();
         let job = move || {
-            let result = catch_unwind(AssertUnwindSafe(|| shared.lookup.lookup(&query)))
+            let wanted = || shared.wants(&asked);
+            if !wanted() {
+                return;
+            }
+            let result = catch_unwind(AssertUnwindSafe(|| shared.lookup.lookup(&query, &wanted)))
                 .unwrap_or_else(|_| failed());
-            shared.finish(job_key, result);
+            shared.finish(asked.clone(), result);
         };
         if (self.spawn)(Box::new(job)).is_err() {
-            self.shared.finish(key, failed());
+            self.shared.finish(request, failed());
         }
     }
+}
+
+/// Whether an answer for one length also holds for the other. A length that is
+/// not known any more changes nothing.
+fn same_length(asked: u64, now: u64) -> bool {
+    now == 0 || (asked != 0 && asked.abs_diff(now) <= SAME_LENGTH_MS)
 }
 
 fn failed() -> LyricsState {
@@ -234,7 +280,7 @@ mod tests {
     }
 
     impl LyricsLookup for Echo {
-        fn lookup(&self, song: &SongQuery) -> LyricsState {
+        fn lookup(&self, song: &SongQuery, _: &dyn Fn() -> bool) -> LyricsState {
             self.calls.lock().unwrap().push(song.title.clone());
             if *self.fail.lock().unwrap() {
                 LyricsState::Failed {
@@ -370,6 +416,42 @@ mod tests {
     }
 
     #[test]
+    fn a_length_that_arrives_late_is_looked_up_again() {
+        let rig = Rig::new();
+        let with_length = |duration_ms| {
+            let SourceEvent::NowPlaying(song) = playing("one", 0) else {
+                unreachable!()
+            };
+            SourceEvent::NowPlaying(NowPlaying {
+                duration_ms,
+                ..song
+            })
+        };
+        rig.session.handle_event(&with_length(0));
+        rig.job()();
+        rig.changes();
+        rig.session.handle_event(&with_length(240_000));
+        // The first answer stays on screen meanwhile.
+        assert_eq!(rig.changes(), vec![]);
+        rig.job()();
+        for duration in [241_000, 0, 240_000] {
+            rig.session.handle_event(&with_length(duration));
+            assert!(rig.no_job(), "{duration}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_song_is_not_looked_up() {
+        let rig = Rig::new();
+        rig.play("one");
+        let skipped = rig.job();
+        rig.play("two");
+        skipped();
+        rig.job()();
+        assert_eq!(*rig.echo.calls.lock().unwrap(), ["two"]);
+    }
+
+    #[test]
     fn the_cache_is_bounded() {
         let rig = Rig::new();
         for i in 0..=CACHE_SIZE {
@@ -402,7 +484,7 @@ mod tests {
             done: Mutex<Sender<()>>,
         }
         impl LyricsLookup for Gated {
-            fn lookup(&self, song: &SongQuery) -> LyricsState {
+            fn lookup(&self, song: &SongQuery, _: &dyn Fn() -> bool) -> LyricsState {
                 if song.title == "old" {
                     self.release.lock().unwrap().recv().unwrap();
                     self.done.lock().unwrap().send(()).unwrap();
@@ -422,6 +504,7 @@ mod tests {
             change_tx.lock().unwrap().send(s).unwrap();
         });
         session.handle_event(&playing("old", 0));
+        thread::sleep(SETTLE * 2);
         session.handle_event(&playing("new", 0));
         assert_eq!(changes.recv().unwrap(), LyricsState::Loading);
         assert_eq!(changes.recv().unwrap(), plain("new"));

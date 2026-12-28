@@ -15,6 +15,10 @@ use crate::track::{Sample, Tracker};
 use crate::{epoch_ms, SourceConfig, SourceEvent, Stop};
 
 const PERL: &str = "/usr/bin/perl";
+/// Runs the adapter and ends it when standard input closes, which also happens
+/// when Lytra crashes. The adapter alone would only notice at its next line.
+const KEEPER: &str =
+    r#""$0" "$@" </dev/null & exec >&-; cat >/dev/null; { kill -9 $!; wait $!; } 2>/dev/null"#;
 const SCRIPT: &str = "mediaremote-adapter.pl";
 const FRAMEWORK: &str = "MediaRemoteAdapter.framework";
 
@@ -47,7 +51,8 @@ struct Adapter {
 
 impl Adapter {
     fn spawn(dir: &Path) -> std::io::Result<Self> {
-        let mut child = Command::new(PERL)
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", KEEPER, PERL])
             .arg(dir.join(SCRIPT))
             .arg(dir.join(FRAMEWORK))
             .args([
@@ -57,7 +62,7 @@ impl Adapter {
                 "--micros",
                 "--debounce=100",
             ])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()?;
@@ -111,7 +116,7 @@ impl Adapter {
 
 impl Drop for Adapter {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.child.stdin.take());
         let _ = self.child.wait();
     }
 }

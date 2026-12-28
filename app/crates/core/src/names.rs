@@ -5,6 +5,8 @@
 pub struct Candidate {
     pub artist: String,
     pub title: String,
+    /// Only a dash in the title suggests this pair, so it may be another song.
+    pub guess: bool,
 }
 
 /// Search candidates, best first, without duplicates (ignoring case). The
@@ -38,7 +40,10 @@ pub fn candidates(title: &str, artist: &str) -> Vec<Candidate> {
                 list.push(original.clone());
             }
             list.push(tidy);
-            list.push(split);
+            list.push(Candidate {
+                guess: true,
+                ..split
+            });
         }
         None => {
             if !dirty_channel {
@@ -66,6 +71,7 @@ fn pair(artist: &str, title: &str) -> Candidate {
     Candidate {
         artist: artist.to_string(),
         title: title.to_string(),
+        guess: false,
     }
 }
 
@@ -333,7 +339,9 @@ mod tests {
     }
 
     fn has(title: &str, artist: &str, want_artist: &str, want_title: &str) -> bool {
-        candidates(title, artist).contains(&pair(want_artist, want_title))
+        candidates(title, artist)
+            .iter()
+            .any(|c| c.artist == want_artist && c.title == want_title)
     }
 
     fn s(a: &str, t: &str) -> (String, String) {

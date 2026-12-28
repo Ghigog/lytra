@@ -24,7 +24,7 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
-  public static IntPtr Main(uint pid) {
+  public static IntPtr Find(uint pid) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((w, p) => { uint q; Rect r; GetWindowThreadProcessId(w, out q);
       if (q == pid && IsWindowVisible(w) && GetWindowRect(w, out r) && r.R - r.L > 300 && r.B - r.T > 100) { found = w; return false; }
@@ -78,7 +78,7 @@ $back = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; Win
 $back.Show(); [Windows.Forms.Application]::DoEvents()
 $lytra = Start-Process target\release\lytra.exe '--sample' -PassThru
 Start-Sleep 10; [Windows.Forms.Application]::DoEvents()
-$script:w = [Win]::Main($lytra.Id)
+$script:w = [Win]::Find($lytra.Id)
 Check 'the window is on screen' ($w -ne [IntPtr]::Zero)
 if ($w -eq [IntPtr]::Zero) { Shot 'missing'; exit 1 }
 $r = Rect; "Lytra at $($r.L),$($r.T) to $($r.R),$($r.B)"

@@ -1,3 +1,8 @@
 {
-  "bundle": { "resources": { "resources/mac/": "mac/" } }
+  "bundle": {
+    "macOS": {
+      "files": { "Resources/mac": "resources/mac" },
+      "entitlements": "Entitlements.plist"
+    }
+  }
 }

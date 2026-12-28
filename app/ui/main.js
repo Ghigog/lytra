@@ -1,5 +1,5 @@
 import { connect } from './bridge.js';
-import { createClock, lineIndexAt, nextLineStart } from './timeline.js';
+import { createClock, lineIndexAt } from './timeline.js';
 import { createLyricsView } from './lyrics-view.js';
 import { setupHandle } from './handle.js';
 
@@ -12,6 +12,7 @@ let lyrics = { kind: 'none' };
 let lyricsKey = '';
 let mode = '';
 let timer = null;
+let shown = -1; // the current line on screen
 
 const modeOf = () => {
   if (song.kind === 'unavailable') return 'unavailable';
@@ -32,11 +33,14 @@ const notices = {
   unavailable: () => ['Can’t see what’s playing', song.message],
 };
 
+const languageOf = (text) =>
+  /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? 'ja' : /\p{Script=Hangul}/u.test(text) ? 'ko' : '';
+
 const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
 
-function render(retime = false) {
+function render(retime = false, moved = retime) {
   const next = modeOf();
   const fresh = next !== mode;
   mode = next;
@@ -54,6 +58,11 @@ function render(retime = false) {
   }
   if (fresh) {
     if (mode === 'synced') view.setLines(lyrics.lines);
+    // Picks Japanese or Korean letter shapes, not Chinese ones.
+    const words = mode === 'synced' ? lyrics.lines.map((line) => line.text).join('\n') : lyrics.text ?? '';
+    const language = languageOf(words + song.title);
+    $('stage').lang = language;
+    $('meta').lang = language;
     if (mode === 'plain') {
       setText($('plain-text'), lyrics.text.trim());
       $('plain-text').style.transform = '';
@@ -61,23 +70,26 @@ function render(retime = false) {
     }
     retime = true;
   }
-  tick(retime);
+  tick(retime, moved || fresh);
 }
 
 /** Shows the right place in the song, then sleeps until something is due. */
-function tick(retime = false) {
+function tick(retime = false, moved = false) {
   clearTimeout(timer);
   const position = clock.position();
   let wait = null;
   if (mode === 'synced') {
-    view.show(lineIndexAt(lyrics.lines, position), position, clock.playing, retime);
-    const next = nextLineStart(lyrics.lines, position);
+    const index = lineIndexAt(lyrics.lines, position);
+    // A small correction just after a line change does not go back a line.
+    if (moved || index > shown) shown = index;
+    view.show(shown, position, clock.playing, retime);
+    const next = lyrics.lines[shown + 1]?.startMs ?? null;
     if (next !== null) wait = Math.max(4, next - position);
   } else if (mode === 'plain') {
     scrollPlain(position);
     wait = 2000;
   }
-  if (wait !== null && clock.playing) timer = setTimeout(tick, wait);
+  if (wait !== null && clock.playing) timer = setTimeout(() => tick(), wait);
 }
 
 /** Unsynced text drifts with the song in whole-row steps, so it rests in between. */
@@ -85,9 +97,11 @@ function scrollPlain(position) {
   const text = $('plain-text');
   const spare = text.offsetHeight - $('plain').clientHeight;
   let y = 0;
-  if (spare > 0 && clock.duration > 0) {
-    const share = Math.min(1, Math.max(0, (position / clock.duration - 0.08) / 0.84));
+  if (spare > 0) {
     const row = parseFloat(getComputedStyle(text).lineHeight);
+    // Some players give no length. Guess one from the amount of text.
+    const duration = clock.duration || Math.max(180000, (text.offsetHeight / row) * 3500);
+    const share = Math.min(1, Math.max(0, (position / duration - 0.08) / 0.84));
     y = Math.min(spare, Math.round((share * spare) / row) * row);
   }
   text.style.transform = `translateY(${-Math.round(y)}px)`;
@@ -102,10 +116,10 @@ function onEvent(name, payload) {
   }
   if (name === 'song') {
     song = payload;
-    let retime = false;
-    if (payload.kind === 'nowPlaying') retime = clock.update(payload) !== 'steady';
+    let change = 'steady';
+    if (payload.kind === 'nowPlaying') change = clock.update(payload);
     else clock.reset();
-    render(retime);
+    render(change !== 'steady', !['steady', 'nudge', 'play', 'pause'].includes(change));
   } else if (name === 'lyrics') {
     const key = JSON.stringify(payload);
     if (key === lyricsKey) return;
@@ -125,10 +139,10 @@ new ResizeObserver(() => {
   size = next;
   if (first) return;
   if (mode === 'synced') view.reset();
-  tick(true);
+  tick(true, true);
 }).observe(document.documentElement);
 
-document.addEventListener('visibilitychange', () => !document.hidden && tick(true));
+document.addEventListener('visibilitychange', () => !document.hidden && tick(true, true));
 for (const type of ['contextmenu', 'selectstart', 'dragstart']) {
   document.addEventListener(type, (event) => event.preventDefault());
 }

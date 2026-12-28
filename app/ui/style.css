@@ -4,9 +4,9 @@
 
 :root {
   --ink: #0a2444;
-  --ink-soft: #2c466a;
+  --ink-soft: #223a5c;
   --unsung: #3d587c;
-  --sung: #2a1fbd;
+  --sung: #1a0f8f;
   --halo: 0 1px 0 rgb(255 255 255 / .75), 0 0 8px rgb(255 255 255 / .55);
   --lyric: clamp(16px, min(14.5vh, 4.3vw), 46px);
   font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display",
@@ -34,7 +34,7 @@ html, body {
   inset: 4px 4px 6px;
   display: grid;
   grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
-  column-gap: clamp(10px, 2.4vw, 32px);
+  column-gap: clamp(18px, 2.4vw, 32px);
   padding: 8px clamp(20px, 3.4vw, 40px) 8px clamp(28px, 3.4vw, 40px);
   border-radius: clamp(20px, 14vh, 36px);
   isolation: isolate;
@@ -68,12 +68,12 @@ html, body {
   content: "";
   position: absolute;
   z-index: -1;
-  left: 3%;
-  right: 3%;
+  left: 4px;
+  right: 4px;
   top: 3px;
   height: 44%;
   border-radius: clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 50% 50% / clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 36% 36%;
-  background: linear-gradient(rgb(255 255 255 / .92), rgb(255 255 255 / .18));
+  background: linear-gradient(rgb(255 255 255 / .92), rgb(255 255 255 / .06));
 }
 
 /* ---- song ---- */
@@ -89,7 +89,7 @@ html, body {
   width: clamp(28px, min(25vh, 6vw), 76px);
   aspect-ratio: 1;
   flex: none;
-  filter: saturate(1.35) drop-shadow(0 1px 1px rgb(10 50 100 / .35));
+  filter: saturate(1.6) contrast(1.15) drop-shadow(0 1px 1px rgb(10 50 100 / .5));
 }
 
 #meta { min-width: 0; flex: 1; text-shadow: var(--halo); }
@@ -121,7 +121,7 @@ html, body {
 @media (max-width: 560px) {
   #glass { grid-template-columns: minmax(0, 31%) minmax(0, 1fr); }
   #song { flex-direction: column; align-items: flex-start; justify-content: center; }
-  #logo { width: 26px; margin-bottom: -2px; }
+  #logo { width: 32px; margin-bottom: -2px; }
   #meta { flex: none; max-width: 100%; }
   #title { -webkit-line-clamp: 2; }
 }
@@ -132,7 +132,7 @@ html, body {
   content: "";
   position: absolute;
   inset-block: 16%;
-  left: calc(clamp(10px, 2.4vw, 32px) / -2 - 1px);
+  left: calc(clamp(18px, 2.4vw, 32px) / -2 - 1px);
   width: 2px;
   border-radius: 2px;
   background: linear-gradient(transparent, rgb(60 150 215 / .5), rgb(130 110 230 / .4), transparent);
@@ -168,7 +168,6 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
 .line[dir="rtl"] { left: auto; right: 0; transform-origin: 100% 0; letter-spacing: 0; line-height: 1.4; }
 .jump .line { transition: none; }
 .line.current { width: 100%; color: var(--ink); }
-.line.overflowing .line-text { max-height: 86vh; overflow: hidden; }
 
 /* word fill: a bright copy in a clipped window that slides in while the copy
    slides back, so the letters stay still and only the edge moves */

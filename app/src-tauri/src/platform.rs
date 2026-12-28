@@ -5,7 +5,6 @@ use tauri::{App, WebviewWindow};
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
-    use objc2_app_kit::NSEvent;
     use tauri::Manager;
     use tauri_nspanel::{
         tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
@@ -54,7 +53,7 @@ mod imp {
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
         let panel = window.app_handle().get_webview_panel(window.label()).ok()?;
         let frame = panel.as_panel().frame();
-        let cursor = NSEvent::mouseLocation();
+        let cursor = objc2_app_kit::NSEvent::mouseLocation();
         Some((
             cursor.x - frame.origin.x,
             frame.origin.y + frame.size.height - cursor.y,

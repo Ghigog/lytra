@@ -32,7 +32,8 @@ export function createLyricsView(box) {
       node.classList.add('has-words');
       let group = null;
       for (const segment of segmentLine(line.text, line.words)) {
-        if (segment.sep || !group || UNSPACED.test(segment.text)) {
+        const attached = /[「『（【《〈]$/u.test(group?.textContent ?? '') && !segment.sep;
+        if (segment.sep || !group || (UNSPACED.test(segment.text) && !attached)) {
           if (segment.sep) inner.append(segment.sep);
           group = el('span', 'group');
           inner.append(group);
@@ -68,7 +69,12 @@ export function createLyricsView(box) {
       size -= 1;
       node.style.fontSize = `${size}px`;
     }
-    if (node.offsetHeight > box.clientHeight) node.classList.add('overflowing');
+    if (node.offsetHeight > box.clientHeight) {
+      const row = parseFloat(getComputedStyle(node).lineHeight);
+      const text = node.querySelector('.line-text');
+      text.style.maxHeight = `${Math.floor(box.clientHeight / row) * row}px`;
+      text.style.overflow = 'hidden';
+    }
   }
 
   /** Where every built line goes when `index` is the current one. */
@@ -98,7 +104,7 @@ export function createLyricsView(box) {
       const node = nodes.get(i);
       const distance = Math.abs(i - Math.max(index, 0));
       node.style.transform = `translateY(${Math.round(y)}px) scale(${i === index ? 1 : SMALL})`;
-      node.style.opacity = i === index ? 1 : Math.max(0.55, 1 - 0.12 * distance);
+      node.style.opacity = i === index ? 1 : Math.max(0.88, 1 - 0.06 * distance);
       // A line that would be cut in half is hidden rather than shown sliced.
       const height = node.offsetHeight * (i === index ? 1 : SMALL);
       const visible = Math.min(y + height, box.clientHeight) - Math.max(y, 0);

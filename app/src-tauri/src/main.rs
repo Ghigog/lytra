@@ -91,10 +91,14 @@ fn start_playback(app: &AppHandle) {
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                overlay::place(&window);
-                let _ = platform::show(&window);
-            }
+            // Arrives on another thread, and Mac windows allow only the main one.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window("main") {
+                    overlay::place(&window);
+                    let _ = platform::show(&window);
+                }
+            });
         }))
         .manage(Overlay::default())
         .manage(Sample(AtomicBool::new(

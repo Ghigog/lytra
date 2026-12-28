@@ -33,11 +33,11 @@ echo "== CPU over 20 seconds, in seconds used"
 usage() { ps -axo pid,cputime,rss,comm | grep -iE '[l]ytra|WebKit\.(WebContent|GPU|Networking)|/perl' || true; }
 usage | tee "$out/cpu-before.txt"; sleep 20; echo; usage | tee "$out/cpu-after.txt"
 
-helper=$(pgrep -P $lytra perl || true)
+helper=$(pgrep -f "$app/Resources/mac/mediaremote-adapter.pl" | head -1 || true)
 echo "helper: ${helper:-none}"
-osascript -e 'tell application "System Events" to count processes' >/dev/null 2>&1 || true
 kill -0 $lytra && check "still running" true
-kill $lytra; sleep 3
+# As in a crash or Force Quit, where Lytra cannot clean up.
+kill -9 $lytra; sleep 3
 if [ -n "$helper" ]; then check "helper ends with the app" bash -c "! kill -0 $helper 2>/dev/null"; fi
 cat "$out/app.log"
 rm -f "$out/backdrop" "$out/publish"

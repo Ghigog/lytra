@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
 
-use crate::geometry::{resized, takes_clicks, Corner, Edge, Rect};
+use crate::geometry::{resized, resting_place, takes_clicks, Corner, Edge, Rect};
 use crate::platform;
 
 const CHECK_NEAR: Duration = Duration::from_millis(33);
@@ -71,15 +71,34 @@ pub fn move_handle(app: &AppHandle) {
 }
 
 /// Starts in the lower middle of the main screen, clear of the Dock or taskbar.
+/// The window may be on another display with another scale, so sizes are compared
+/// in logical pixels.
 pub fn place(window: &WebviewWindow) {
-    let (Ok(Some(monitor)), Ok(size)) = (window.primary_monitor(), window.outer_size()) else {
+    let (Ok(Some(monitor)), Ok(size), Ok(scale)) = (
+        window.primary_monitor(),
+        window.outer_size(),
+        window.scale_factor(),
+    ) else {
         return;
     };
-    let area = monitor.work_area();
-    let margin = (24.0 * monitor.scale_factor()) as i32;
-    let x = area.position.x + (area.size.width as i32 - size.width as i32) / 2;
-    let y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y.max(area.position.y)));
+    let size = size.to_logical::<f64>(scale);
+    let work = monitor.work_area();
+    let origin = work.position.to_logical::<f64>(monitor.scale_factor());
+    let room = work.size.to_logical::<f64>(monitor.scale_factor());
+    let area = Rect {
+        x: origin.x,
+        y: origin.y,
+        width: room.width,
+        height: room.height,
+    };
+    let (x, y) = resting_place(area, size.width, size.height);
+    let position = LogicalPosition::new(x, y);
+    let _ = if cfg!(target_os = "macos") {
+        window.set_position(position)
+    } else {
+        // Windows places by physical pixels of the screen it goes to.
+        window.set_position(position.to_physical::<i32>(monitor.scale_factor()))
+    };
 }
 
 /// Runs for the life of the app.

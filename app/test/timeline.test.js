@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createClock, lineIndexAt, nextLineStart, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
+import { createClock, lineIndexAt, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
 
 const lines = [{ startMs: 1000 }, { startMs: 3000 }, { startMs: 7000 }];
 
-test('current and next line', () => {
+test('current line', () => {
   assert.equal(lineIndexAt(lines, 0), -1);
   assert.equal(lineIndexAt(lines, 1000), 0);
   assert.equal(lineIndexAt(lines, 6999), 1);
   assert.equal(lineIndexAt(lines, 99999), 2);
   assert.equal(lineIndexAt([], 5), -1);
-  assert.equal(nextLineStart(lines, 0), 1000);
-  assert.equal(nextLineStart(lines, 3000), 7000);
-  assert.equal(nextLineStart(lines, 8000), null);
 });
 
 test('word progress', () => {
@@ -30,6 +27,7 @@ test('spacing comes from the line text', () => {
   assert.deepEqual(segmentLine('paper boats', w('paper ', 'boats')).map((s) => s.sep), ['', ' ']);
   assert.deepEqual(segmentLine('夜の海', w('夜', 'の', '海')).map((s) => s.sep), ['', '', '']);
   assert.deepEqual(segmentLine('lantern', w('lan', 'tern')).map((s) => s.sep), ['', '']);
+  assert.deepEqual(segmentLine('hello (oh yeah)!', w('hello', 'oh', 'yeah')).map((s) => s.sep + s.text).join(''), 'hello (oh yeah)!');
   assert.deepEqual(segmentLine('', w('a', 'b')).map((s) => s.sep), ['', ' ']);
 });
 
@@ -42,12 +40,25 @@ test('clock interpolates, ignores jitter and snaps on seeks', () => {
   t = 2000;
   assert.equal(clock.position(), 3000);
   assert.equal(clock.update(song(3100)), 'steady');
+  assert.equal(clock.position(), 3020);
+  assert.equal(clock.update(song(2920)), 'steady');
   assert.equal(clock.position(), 3000);
-  assert.equal(clock.update(song(2900)), 'steady');
+  assert.equal(clock.update(song(2700)), 'nudge'); // late, not a seek
   assert.equal(clock.update(song(3150)), 'seek');
   assert.equal(clock.position(), 3150);
   assert.equal(clock.update(song(500)), 'seek');
   assert.equal(clock.position(), 500);
+});
+
+test('a wrong first report is corrected over time', () => {
+  let t = 0;
+  const clock = createClock(() => t);
+  clock.update(song(860));
+  for (let i = 1; i <= 10; i++) {
+    t = i * 1000;
+    clock.update(song(1000 + t));
+  }
+  assert.ok(Math.abs(clock.position() - (1000 + t)) < 20);
 });
 
 test('small errors do not accumulate past the threshold', () => {

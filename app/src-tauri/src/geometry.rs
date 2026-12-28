@@ -82,6 +82,15 @@ pub fn takes_clicks(
         && (x < EDGE_SIZE || y < EDGE_SIZE || x >= width - EDGE_SIZE || y >= height - EDGE_SIZE)
 }
 
+/// Where a window of this size goes: lower middle of `area`, but never above it.
+pub fn resting_place(area: Rect, width: f64, height: f64) -> (f64, f64) {
+    const MARGIN: f64 = 24.0;
+    (
+        area.x + (area.width - width) / 2.0,
+        (area.y + area.height - height - MARGIN).max(area.y),
+    )
+}
+
 /// The window after dragging `edge` by `dx`, `dy`. The opposite edge stays put,
 /// also when the smallest size is reached.
 pub fn resized(start: Rect, edge: Edge, dx: f64, dy: f64) -> Rect {
@@ -159,6 +168,18 @@ mod tests {
             Corner::TopLeft,
             true
         ));
+    }
+
+    #[test]
+    fn rests_in_the_lower_middle_and_never_above_the_area() {
+        let area = |height| Rect {
+            x: 0.0,
+            y: 25.0,
+            width: 1512.0,
+            height,
+        };
+        assert_eq!(resting_place(area(900.0), 800.0, 180.0), (356.0, 721.0));
+        assert_eq!(resting_place(area(100.0), 800.0, 180.0), (356.0, 25.0));
     }
 
     #[test]
