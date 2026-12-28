@@ -18,7 +18,7 @@ http.createServer((q, r) => {
   if (q.url === '/a.wav') return r.end(wav);
   r.setHeader('content-type', 'text/html'); r.end(page1);
 }).listen(8123);
-const adapter = spawn('/usr/bin/perl', [res + '/mediaremote-adapter.pl', res + '/MediaRemoteAdapter.framework', 'stream', '--no-diff', '--no-artwork', '--micros', '--debounce=100'], { env: { ...process.env, LYTRA_PROBE: '1' } });
+const adapter = spawn('/usr/bin/perl', [res + '/mediaremote-adapter.pl', res + '/MediaRemoteAdapter.framework', 'stream', '--no-diff', '--no-artwork', '--micros', '--debounce=100']);
 let audio = null;
 readline.createInterface({ input: adapter.stdout }).on('line', async (l) => {
   const p = JSON.parse(l).payload;

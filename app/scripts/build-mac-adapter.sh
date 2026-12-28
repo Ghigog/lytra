@@ -37,7 +37,6 @@ open(path, "w").write(source.replace(mark, """        setValue(@"playbackDateEpo
           }
           return nil;
         });
-        if (getenv("LYTRA_PROBE")) fprintf(stderr, "KEYS %s\\n", [[[information allKeys] componentsJoinedByString:@" "] UTF8String]);
 """ + mark))
 EOF
 

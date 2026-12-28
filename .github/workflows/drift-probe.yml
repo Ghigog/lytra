@@ -1,0 +1,15 @@
+name: Drift probe
+# Temporary: finds out why sound stops minutes into a song.
+on:
+  pull_request:
+    paths: ["app/scripts/ci/vocals/drift/**", ".github/workflows/drift-probe.yml"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: swiftc -O app/vocals/Remover.swift app/vocals/Live.swift app/scripts/ci/vocals/drift/main.swift -o /tmp/drift
+      - run: /tmp/drift
