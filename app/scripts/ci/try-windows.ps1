@@ -31,6 +31,13 @@ public static class Win {
       return true; }, IntPtr.Zero);
     return found;
   }
+  public static string All(uint pid) {
+    var s = new StringBuilder();
+    EnumWindows((w, p) => { uint q; Rect r; GetWindowThreadProcessId(w, out q); GetWindowRect(w, out r);
+      if (q == pid) s.AppendLine(string.Format("window {0} visible {1} at {2},{3} to {4},{5}", w, IsWindowVisible(w), r.L, r.T, r.R, r.B));
+      return true; }, IntPtr.Zero);
+    return s.ToString();
+  }
   public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2); }
 }
 '@
@@ -76,11 +83,24 @@ Check 'sees a song another app is playing' ("$seen" -match '"title":"Glasshouse 
 '== Window'
 $back = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; WindowState = 'Maximized'; BackColor = 'DarkRed' }
 $back.Show(); [Windows.Forms.Application]::DoEvents()
-$lytra = Start-Process target\release\lytra.exe '--sample' -PassThru
-Start-Sleep 10; [Windows.Forms.Application]::DoEvents()
-$script:w = [Win]::Find($lytra.Id)
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$lytra = Start-Process target\release\lytra.exe '--sample' -PassThru -RedirectStandardError "$Out\app.log"
+# The first start on a new machine can be slow while WebView2 sets itself up.
+do {
+  Start-Sleep -Milliseconds 250; [Windows.Forms.Application]::DoEvents()
+  $script:w = [Win]::Find($lytra.Id)
+} while ($w -eq [IntPtr]::Zero -and -not $lytra.HasExited -and $watch.Elapsed.TotalSeconds -lt 60)
+"waited $([int] $watch.Elapsed.TotalSeconds) s"
 Check 'the window is on screen' ($w -ne [IntPtr]::Zero)
-if ($w -eq [IntPtr]::Zero) { Shot 'missing'; exit 1 }
+if ($w -eq [IntPtr]::Zero) {
+  Shot 'missing'
+  "exited: $($lytra.HasExited) $($lytra.ExitCode)"
+  Get-Content "$Out\app.log"
+  [Win]::All($lytra.Id)
+  Get-CimInstance Win32_Process | Where-Object ParentProcessId -eq $lytra.Id | Select-Object Name, ProcessId
+  exit 1
+}
+Start-Sleep 5; [Windows.Forms.Application]::DoEvents()
 $r = Rect; "Lytra at $($r.L),$($r.T) to $($r.R),$($r.B)"
 Check 'always on top' (([Win]::GetWindowLong($w, -20) -band 8) -ne 0)
 Shot 'window'
