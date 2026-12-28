@@ -322,6 +322,28 @@ await check('the app can turn the sample on and off; no other demo content in th
   await page.close();
 });
 
+await check('the title section is as wide as its text, up to a limit', async () => {
+  const page = await open('', { tauri: true });
+  const widthWith = async (title) => {
+    await emit(page, 'song', song(0, { title }));
+    return page.evaluate(() => {
+      const range = document.createRange();
+      let text = 0;
+      for (const id of ['title', 'artist']) {
+        range.selectNodeContents(document.getElementById(id));
+        for (const row of range.getClientRects()) text = Math.max(text, row.right);
+      }
+      return { text, stage: document.getElementById('stage').getBoundingClientRect().left };
+    });
+  };
+  const short = await widthWith('Tide');
+  const wrapped = await widthWith('Wandering lighthouse keepers');
+  const long = await widthWith('Endless '.repeat(20));
+  for (const { text, stage } of [short, wrapped]) assert.ok(stage - text < 24, `${stage} ${text}`);
+  assert.ok(short.stage < wrapped.stage && long.stage < 800 * 0.36, JSON.stringify([short, wrapped, long]));
+  await page.close();
+});
+
 await check('window resize and reduced motion', async () => {
   const page = await open('', { tauri: true, reducedMotion: 'reduce' });
   await emit(page, 'lyrics', { kind: 'synced', lines: [timedLine(0, 4000, 'one two three four')] });
