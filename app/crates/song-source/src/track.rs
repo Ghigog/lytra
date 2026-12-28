@@ -27,20 +27,6 @@ impl Sample {
     fn same_song(&self, other: &Self) -> bool {
         self.title == other.title && self.artist == other.artist && self.album == other.album
     }
-
-    /// The same song, even if the player has filled in or corrected its details.
-    fn same_recording(&self, other: &Self) -> bool {
-        self.title == other.title && (self.artist == other.artist || self.artist.is_empty())
-    }
-}
-
-/// A song and where it was: the position was `anchor_position_ms` at time
-/// `anchor_at_ms`.
-#[derive(Debug, Clone)]
-struct Left {
-    sample: Sample,
-    anchor_position_ms: u64,
-    anchor_at_ms: i64,
 }
 
 #[derive(Debug, Default)]
@@ -52,8 +38,6 @@ pub(crate) struct Tracker {
     /// The timeline still belongs to the song before.
     stale: bool,
     stale_duration: bool,
-    /// The song before this one, in case the player comes back to it.
-    left: Option<Left>,
 }
 
 impl Tracker {
@@ -65,10 +49,6 @@ impl Tracker {
     ///
     /// Windows reports a new title before its timeline. Until that arrives, the
     /// new song counts from the start and its length is unknown.
-    ///
-    /// Chrome repeats its last position when only the song's details change, or
-    /// when another tab stops playing, and macOS stamps that old position with
-    /// the current time. Such a repeat is ignored.
     pub fn update(&mut self, mut sample: Sample, now_ms: i64) -> NowPlaying {
         let new_song = self
             .last
@@ -85,26 +65,11 @@ impl Tracker {
                     .as_ref()
                     .is_some_and(|last| last.duration_ms == sample.duration_ms);
         }
-        let repeated = self.repeated(&sample, same_timeline, now_ms);
-        if new_song {
-            if let Some(last) = self.last.take() {
-                if !last.same_recording(&sample) {
-                    self.left = Some(Left {
-                        sample: last,
-                        anchor_position_ms: self.anchor_position_ms,
-                        anchor_at_ms: self.anchor_at_ms,
-                    });
-                }
-            }
-        }
         let reported_duration = sample.duration_ms;
         if self.stale_duration {
             sample.duration_ms = 0;
         }
-        if let Some((position_ms, at_ms)) = repeated {
-            self.anchor_position_ms = position_ms;
-            self.anchor_at_ms = at_ms;
-        } else if new_song && self.stale {
+        if new_song && self.stale {
             self.anchor_position_ms = 0;
             self.anchor_at_ms = now_ms;
         } else if new_song || !same_timeline {
@@ -133,43 +98,9 @@ impl Tracker {
         now_playing
     }
 
-    /// The anchor to keep if `sample` is an old position with a new timestamp.
-    fn repeated(&self, sample: &Sample, same_timeline: bool, now_ms: i64) -> Option<(u64, i64)> {
-        if same_timeline {
-            return None;
-        }
-        let (old, position_ms, at_ms) = match (&self.last, &self.left) {
-            (Some(last), _) if last.same_recording(sample) => {
-                (last, self.anchor_position_ms, self.anchor_at_ms)
-            }
-            (_, Some(left)) if left.sample.same_recording(sample) => {
-                (&left.sample, left.anchor_position_ms, left.anchor_at_ms)
-            }
-            _ => return None,
-        };
-        // After a pause the same position is right again.
-        let kept_playing =
-            old.playing && sample.playing && old.rate > 0.0 && old.rate == sample.rate;
-        if !kept_playing
-            || sample.position_ms.is_none()
-            || old.position_ms != sample.position_ms
-            || sample.updated_at_ms <= old.updated_at_ms
-        {
-            return None;
-        }
-        // A song really can go back to exactly 0, by a restart or a repeat.
-        if sample.position_ms == Some(0) && old.same_song(sample) {
-            return None;
-        }
-        let elapsed = now_ms.saturating_sub(at_ms).max(0) as f64 * old.rate;
-        let expected = position_ms.saturating_add(elapsed as u64);
-        (sample.duration_ms == 0 || expected < sample.duration_ms).then_some((position_ms, at_ms))
-    }
-
     /// Forgets the song, for when nothing is playing.
     pub fn clear(&mut self) {
         self.last = None;
-        self.left = None;
     }
 
     fn position(&self, sample: &Sample, now_ms: i64) -> u64 {
@@ -278,63 +209,6 @@ mod tests {
         assert_eq!(back.position_ms, 5_500);
         let forward = tracker.update(sample(150_000, T0 + 2_000), T0 + 2_000);
         assert_eq!(forward.position_ms, 150_000);
-    }
-
-    /// Readings taken from Chrome 159 on macOS 26.
-    #[test]
-    fn an_old_position_with_a_new_timestamp_is_ignored() {
-        let mut tracker = Tracker::default();
-        tracker.update(sample(39, T0), T0);
-        let mut again = sample(39, T0 + 19_000);
-        assert_eq!(
-            tracker.update(again.clone(), T0 + 19_200).position_ms,
-            19_239
-        );
-        again.album = "Filled in later".into();
-        again.updated_at_ms = Some(T0 + 25_000);
-        assert_eq!(
-            tracker.update(again.clone(), T0 + 25_000).position_ms,
-            25_039
-        );
-        assert_eq!(
-            tracker.update(again.clone(), T0 + 26_000).position_ms,
-            26_039
-        );
-        // A pause, then on from there with that same position.
-        let mut paused = again.clone();
-        paused.playing = false;
-        paused.rate = 0.0;
-        paused.position_ms = Some(27_000);
-        paused.updated_at_ms = Some(T0 + 26_961);
-        tracker.update(paused, T0 + 27_000);
-        again.position_ms = Some(27_000);
-        again.updated_at_ms = Some(T0 + 60_000);
-        assert_eq!(tracker.update(again, T0 + 61_000).position_ms, 28_000);
-    }
-
-    #[test]
-    fn coming_back_from_another_tab_keeps_the_position() {
-        let mut tracker = Tracker::default();
-        tracker.update(sample(39, T0), T0);
-        let mut other = sample(500, T0 + 10_000);
-        other.title = "Video in another tab".into();
-        tracker.update(other.clone(), T0 + 10_000);
-        tracker.update(other, T0 + 15_000);
-        let back = tracker.update(sample(39, T0 + 20_000), T0 + 20_000);
-        assert_eq!(back.position_ms, 20_039);
-    }
-
-    #[test]
-    fn a_restart_from_zero_is_not_a_repeat() {
-        let mut tracker = Tracker::default();
-        tracker.update(sample(0, T0), T0);
-        let again = tracker.update(sample(0, T0 + 50_000), T0 + 50_500);
-        assert_eq!(again.position_ms, 500);
-        // Played to the end, then round again.
-        let mut tracker = Tracker::default();
-        tracker.update(sample(39, T0), T0);
-        let again = tracker.update(sample(39, T0 + 200_000), T0 + 200_500);
-        assert_eq!(again.position_ms, 539);
     }
 
     #[test]
