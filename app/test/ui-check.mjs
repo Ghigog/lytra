@@ -1,0 +1,364 @@
+// Browser checks for ui/. Run with `npm run check:ui` (needs Playwright and Chromium).
+// Screenshots go to /tmp/lytra-ui/.
+
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { readFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { sampleLines, sampleSong, timedLine } from '../ui/sample.js';
+import { lineIndexAt } from '../ui/timeline.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const root = fileURLToPath(new URL('../ui', import.meta.url));
+const shots = '/tmp/lytra-ui';
+const states = ['synced', 'words', 'plain', 'idle', 'loading', 'notfound', 'failed', 'unavailable', 'long', 'rtl'];
+const sizes = [[800, 180], [420, 120], [1200, 400]];
+const types = { js: 'text/javascript', css: 'text/css', png: 'image/png', html: 'text/html' };
+
+const server = http.createServer(async (request, response) => {
+  const path = new URL(request.url, 'http://x').pathname.replace(/^\/$/, '/index.html');
+  try {
+    const body = await readFile(root + path);
+    response.setHeader('content-type', types[path.split('.').pop()] ?? 'application/octet-stream');
+    response.end(body);
+  } catch {
+    response.statusCode = 404;
+    response.end();
+  }
+});
+await new Promise((done) => server.listen(0, done));
+const base = `http://localhost:${server.address().port}/`;
+const browser = await chromium.launch();
+await mkdir(shots, { recursive: true });
+
+const errors = [];
+const requests = [];
+let failures = 0;
+
+async function open(query = '', { tauri = false, size = [800, 180], reducedMotion } = {}) {
+  const page = await browser.newPage({ viewport: { width: size[0], height: size[1] }, reducedMotion });
+  page.on('console', (m) => ['error', 'warning'].includes(m.type()) && errors.push(`${query}: ${m.text()}`));
+  page.on('pageerror', (e) => errors.push(`${query}: ${e.message}`));
+  page.on('request', (r) => requests.push(r.url()));
+  if (tauri) {
+    await page.addInitScript(() => {
+      const listeners = {};
+      window.__calls = [];
+      window.__emit = (name, payload) => listeners[name]?.({ payload });
+      window.__TAURI__ = {
+        event: { listen: async (name, fn) => ((listeners[name] = fn), () => {}) },
+        core: {
+          invoke: async (command, args) => {
+            window.__calls.push(args ? [command, args] : [command]);
+            if (command === 'snapshot') {
+              return { song: { kind: 'idle' }, lyrics: { kind: 'none' }, overlay: { corner: 'topLeft', resizing: false } };
+            }
+          },
+        },
+      };
+    });
+  }
+  await page.goto(base + query);
+  await page.waitForFunction(() => document.body.dataset.state);
+  await page.waitForTimeout(150);
+  return page;
+}
+
+async function check(name, run) {
+  try {
+    await run();
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failures++;
+    console.log(`FAIL ${name}\n     ${error.message.split('\n').join('\n     ')}`);
+  }
+}
+
+const currentLine = (page) =>
+  page.evaluate(() => {
+    const line = document.querySelector('.line.current');
+    if (!line) return null;
+    const copy = line.cloneNode(true);
+    copy.querySelectorAll('.clip').forEach((n) => n.remove());
+    return copy.textContent;
+  });
+
+/** Reads the fill of every word of the current line from what is on screen. */
+const fills = (page) =>
+  page.evaluate(() => {
+    const words = [...document.querySelectorAll('.line.current .word')].map((word) => {
+      const clip = word.querySelector('.clip');
+      const x = new DOMMatrix(getComputedStyle(clip).transform).m41;
+      return {
+        start: +word.dataset.start,
+        end: +word.dataset.end,
+        fraction: 1 - Math.abs(x) / clip.offsetWidth,
+      };
+    });
+    return { words, now: performance.now() };
+  });
+
+/** Asserts that the words on screen show song time `t` to within 50 ms. */
+function assertFill(words, t) {
+  assert.ok(words.length, 'no words on screen');
+  for (const { start, end, fraction } of words) {
+    const shown = start + fraction * (end - start);
+    const expected = Math.min(end, Math.max(start, t));
+    assert.ok(Math.abs(shown - expected) <= 50, `word ${start}-${end}: shows ${shown.toFixed(0)} ms, expected ${expected.toFixed(0)}`);
+  }
+}
+
+const running = (page) => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
+
+const song = (positionMs, extra = {}) => ({ kind: 'nowPlaying', ...sampleSong, positionMs, playing: true, ...extra });
+const synced = { kind: 'synced', lines: sampleLines };
+
+/** Sends a song event and returns the page time at which it was sent. */
+const emit = (page, name, payload) =>
+  page.evaluate(([n, p]) => (window.__emit(n, p), performance.now()), [name, payload]);
+
+await check('every state loads cleanly at every size; screenshots', async () => {
+  for (const size of sizes) {
+    for (const state of states) {
+      for (const bg of ['white', 'dark', 'photo']) {
+        const page = await open(`?state=${state}&bg=${bg}&paused`, { size });
+        await page.waitForTimeout(350);
+        await page.screenshot({ path: `${shots}/${state}-${bg}-${size.join('x')}.png` });
+        assert.equal(await running(page), 0, `${state}: animations run while paused`);
+        // Nothing but the lyric and plain-text scrollers may spill out of the window.
+        const spill = await page.evaluate(() =>
+          [...document.querySelectorAll('#title, #artist, #notice p, #help li, .line.current')]
+            .filter((n) => n.getClientRects().length)
+            .filter((n) => {
+              const r = n.getBoundingClientRect();
+              return r.left < 0 || r.right > innerWidth + 1 || r.top < 0 || r.bottom > innerHeight;
+            })
+            .map((n) => n.id || n.textContent.slice(0, 30)));
+        assert.deepEqual(spill, [], `${state} ${size}: outside the window`);
+        await page.close();
+      }
+    }
+  }
+  for (const corner of ['topLeft', 'topRight', 'bottomRight', 'bottomLeft']) {
+    const page = await open(`?state=words&corner=${corner}&resizing&paused&bg=photo`);
+    await page.screenshot({ path: `${shots}/resizing-${corner}.png` });
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+await check('playing demo states have no console errors', async () => {
+  for (const state of states) await (await open(`?state=${state}`)).close();
+  assert.deepEqual(errors, []);
+});
+
+await check('the current line is right at several times', async () => {
+  for (const t of [0, 900, 4599, 4600, 13000, 25000, 39000]) {
+    const page = await open(`?state=synced&paused&t=${t}`);
+    const index = lineIndexAt(sampleLines, t);
+    assert.equal(await currentLine(page), index < 0 ? null : sampleLines[index].text, `at ${t}`);
+    await page.close();
+  }
+});
+
+await check('word fill matches the time when paused, left to right and right to left', async () => {
+  for (const t of [800, 1500, 2750, 8999, 17900, 33333]) {
+    const page = await open(`?state=words&paused&t=${t}`);
+    assertFill((await fills(page)).words, t);
+    await page.close();
+  }
+  const page = await open('?state=rtl&paused&t=9900');
+  assertFill((await fills(page)).words, 9900);
+});
+
+await check('playing: fill keeps time, lines advance, jitter ignored, seeks and pause work', async () => {
+  const page = await open('', { tauri: true });
+  await emit(page, 'lyrics', synced);
+  let sent = await emit(page, 'song', song(16500));
+  const expectFrom = async (position, at) => {
+    const seen = await fills(page);
+    assertFill(seen.words, position + seen.now - at);
+  };
+  await page.waitForTimeout(700);
+  assert.equal(await currentLine(page), sampleLines[4].text);
+  await expectFrom(16500, sent);
+
+  // 100 ms of jitter must not move anything.
+  const nowAt = await page.evaluate(() => performance.now());
+  await emit(page, 'song', song(Math.round(16500 + nowAt - sent - 100)));
+  await page.waitForTimeout(100);
+  await expectFrom(16500, sent);
+
+  // Real seeks, forwards and back.
+  for (const position of [29000, 5200]) {
+    sent = await emit(page, 'song', song(position));
+    await page.waitForTimeout(250);
+    assert.equal(await currentLine(page), sampleLines[lineIndexAt(sampleLines, position)].text);
+    await expectFrom(position, sent);
+  }
+
+  // Crossing into the next line with no event at all.
+  sent = await emit(page, 'song', song(7900));
+  await page.waitForTimeout(900);
+  assert.equal(await currentLine(page), sampleLines[2].text);
+  await expectFrom(7900, sent);
+
+  await emit(page, 'song', song(13000, { playing: false }));
+  await page.waitForTimeout(700);
+  assertFill((await fills(page)).words, 13000);
+  await page.waitForTimeout(3500);
+  assert.equal(await currentLine(page), sampleLines[3].text, 'moved while paused');
+  assertFill((await fills(page)).words, 13000);
+  assert.equal(await running(page), 0);
+
+  await emit(page, 'song', song(14000, { playing: false }));
+  await page.waitForTimeout(100);
+  assertFill((await fills(page)).words, 14000);
+  sent = await emit(page, 'song', song(14000));
+  await page.waitForTimeout(300);
+  await expectFrom(14000, sent);
+  await page.close();
+});
+
+await check('an event without word timing highlights the line; nothing runs when idle', async () => {
+  const page = await open('', { tauri: true });
+  await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines.map(({ startMs, text }) => ({ startMs, text })) });
+  await emit(page, 'song', song(9000));
+  await page.waitForTimeout(600);
+  assert.equal(await currentLine(page), sampleLines[2].text);
+  assert.equal(await page.locator('.word').count(), 0);
+  assert.equal(await running(page), 0);
+  await emit(page, 'song', { kind: 'idle' });
+  await page.waitForTimeout(600);
+  assert.equal(await page.evaluate(() => document.body.dataset.state), 'idle');
+  assert.equal(await running(page), 0);
+  await emit(page, 'song', { kind: 'unavailable', message: 'A message from the source.' });
+  assert.equal(await page.locator('#notice-detail').textContent(), 'A message from the source.');
+  await page.close();
+});
+
+await check('handle gestures call the right commands', async () => {
+  const page = await open('', { tauri: true });
+  const calls = () => page.evaluate(() => window.__calls.splice(0).map((c) => c[0]));
+  await calls();
+  await page.mouse.click(14, 14);
+  assert.deepEqual(await calls(), ['toggle_resizing']);
+  await page.mouse.move(14, 14);
+  await page.mouse.down();
+  await page.mouse.move(16, 16);
+  await page.mouse.up();
+  assert.deepEqual(await calls(), ['toggle_resizing'], 'a wobble is still a click');
+  await page.mouse.move(14, 14);
+  await page.mouse.down();
+  await page.mouse.move(30, 20, { steps: 4 });
+  await page.mouse.up();
+  assert.deepEqual(await calls(), ['start_drag']);
+  await page.mouse.click(14, 14, { button: 'right' });
+  assert.deepEqual(await calls(), ['next_corner']);
+
+  for (const [corner, x, y] of [['topRight', 786, 14], ['bottomRight', 786, 166], ['bottomLeft', 14, 166]]) {
+    await emit(page, 'overlay', { corner, resizing: false });
+    await page.mouse.click(x, y);
+    assert.deepEqual(await calls(), ['toggle_resizing'], corner);
+  }
+  const blocked = await page.evaluate(() =>
+    ['contextmenu', 'selectstart'].map((type) => !document.body.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }))));
+  assert.deepEqual(blocked, [true, true]);
+  await page.close();
+});
+
+await check('edges resize only while resizing is on', async () => {
+  const page = await open('', { tauri: true });
+  const calls = () => page.evaluate(() => window.__calls.splice(0));
+  const drag = async (x, y, dx, dy) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(50);
+  };
+  await calls();
+  await drag(795, 90, 30, 0);
+  assert.deepEqual(await calls(), []);
+  await emit(page, 'overlay', { corner: 'topLeft', resizing: true });
+  const zones = [
+    ['n', 400, 5, 'ns'], ['ne', 795, 5, 'nesw'], ['e', 795, 90, 'ew'], ['se', 795, 175, 'nwse'],
+    ['s', 400, 175, 'ns'], ['sw', 5, 175, 'nesw'], ['w', 5, 90, 'ew'],
+  ];
+  for (const [edge, x, y, cursor] of zones) {
+    assert.equal(await page.evaluate(([a, b]) => getComputedStyle(document.elementFromPoint(a, b)).cursor, [x, y]), `${cursor}-resize`);
+    await drag(x, y, -20, 10);
+    const seen = await calls();
+    assert.deepEqual(seen[0], ['resize_begin', { edge }]);
+    assert.deepEqual(seen.at(-2), ['resize_by', { dx: -20, dy: 10 }], edge);
+    assert.deepEqual(seen.at(-1), ['resize_end']);
+  }
+  // The north-west corner is under the handle there, so use it with the handle elsewhere.
+  await emit(page, 'overlay', { corner: 'bottomRight', resizing: true });
+  await drag(5, 5, 8, 8);
+  assert.deepEqual((await calls())[0], ['resize_begin', { edge: 'nw' }]);
+  await page.close();
+});
+
+await check('the app can turn the sample on and off; no other demo content in the app', async () => {
+  requests.length = 0;
+  const page = await open('?state=long&bg=white&t=5000', { tauri: true });
+  assert.equal(await page.evaluate(() => document.body.dataset.state), 'idle');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.demoBg), undefined);
+  assert.ok(!requests.some((u) => u.endsWith('/demo.js')), 'demo.js was loaded');
+  const title = () => page.locator('#title').textContent();
+  await emit(page, 'song', song(100, { title: 'Real One' }));
+  await emit(page, 'lyrics', { kind: 'loading' });
+  await emit(page, 'sample', true);
+  await page.waitForTimeout(1300);
+  assert.equal(await title(), sampleSong.title);
+  assert.ok((await page.locator('.word').count()) > 0);
+  await emit(page, 'song', song(100, { title: 'Real Two' }));
+  assert.equal(await title(), sampleSong.title, 'real events must wait');
+  await emit(page, 'sample', false);
+  assert.equal(await title(), 'Real Two');
+  assert.equal(await page.evaluate(() => document.body.dataset.state), 'loading');
+  await page.close();
+});
+
+await check('the title section is as wide as its text, up to a limit', async () => {
+  const page = await open('', { tauri: true });
+  const widthWith = async (title) => {
+    await emit(page, 'song', song(0, { title }));
+    return page.evaluate(() => {
+      const range = document.createRange();
+      let text = 0;
+      for (const id of ['title', 'artist']) {
+        range.selectNodeContents(document.getElementById(id));
+        for (const row of range.getClientRects()) text = Math.max(text, row.right);
+      }
+      return { text, stage: document.getElementById('stage').getBoundingClientRect().left };
+    });
+  };
+  const short = await widthWith('Tide');
+  const wrapped = await widthWith('Wandering lighthouse keepers');
+  const long = await widthWith('Endless '.repeat(20));
+  for (const { text, stage } of [short, wrapped]) assert.ok(stage - text < 24, `${stage} ${text}`);
+  assert.ok(short.stage < wrapped.stage && long.stage < 800 * 0.36, JSON.stringify([short, wrapped, long]));
+  await page.close();
+});
+
+await check('window resize and reduced motion', async () => {
+  const page = await open('', { tauri: true, reducedMotion: 'reduce' });
+  await emit(page, 'lyrics', { kind: 'synced', lines: [timedLine(0, 4000, 'one two three four')] });
+  await emit(page, 'song', song(1500, { playing: false }));
+  const { words } = await fills(page);
+  assert.ok(words.every((w) => Math.abs(w.fraction - (w.start <= 1500 ? 1 : 0)) < 0.05), JSON.stringify(words));
+  await page.setViewportSize({ width: 420, height: 120 });
+  await page.waitForTimeout(200);
+  assert.equal(await currentLine(page), 'one two three four');
+  await page.close();
+});
+
+await check('no console errors in the whole run', async () => assert.deepEqual(errors, []));
+
+await browser.close();
+server.close();
+console.log(failures ? `${failures} failed` : 'all passed');
+process.exitCode = failures ? 1 : 0;

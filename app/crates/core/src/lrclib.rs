@@ -1,0 +1,597 @@
+//! Client for <https://lrclib.net>.
+//!
+//! Order of requests, stopping at the first synced result:
+//! 1. `/api/get` for each candidate, with album and length when known. The
+//!    server only matches lengths within 2 s.
+//! 2. `/api/get` for each candidate without a length. Videos often differ from
+//!    the album track: up to [`VIDEO_TOLERANCE_S`] the timings are used,
+//!    beyond that only the words are shown, as plain text.
+//! 3. `/api/search`, accepting only the same title and artist within
+//!    [`SEARCH_TOLERANCE_S`].
+//!
+//! A network error or unexpected status stops the lookup.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+
+use crate::lrc;
+use crate::names::{self, Candidate};
+use crate::types::{LyricLine, LyricsState};
+
+pub const USER_AGENT: &str = concat!(
+    "Lytra/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/Ghigog/lytra)"
+);
+pub const BASE_URL: &str = "https://lrclib.net";
+/// Largest length difference at which a record's timings are still used.
+pub const VIDEO_TOLERANCE_S: f64 = 10.0;
+/// Largest length difference for a search result.
+pub const SEARCH_TOLERANCE_S: f64 = 3.0;
+const MAX_CANDIDATES: usize = 4;
+const MAX_SEARCHES: usize = 2;
+
+/// The song to find lyrics for, as the player reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SongQuery {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// 0 when unknown.
+    pub duration_ms: u64,
+}
+
+/// Anything that can find lyrics. Blocks until done.
+pub trait LyricsLookup: Send + Sync {
+    /// Returns `Synced`, `Plain`, `NotFound` or `Failed`. Once `wanted` is
+    /// false the result is thrown away, so it may stop early.
+    fn lookup(&self, song: &SongQuery, wanted: &dyn Fn() -> bool) -> LyricsState;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// The one HTTP operation needed. `Err` means no response was received.
+pub trait HttpClient: Send + Sync {
+    fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<HttpResponse, String>;
+}
+
+/// [`HttpClient`] over `ureq` with rustls.
+pub struct UreqHttp {
+    agent: ureq::Agent,
+}
+
+impl UreqHttp {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(15)))
+            .http_status_as_error(false)
+            .user_agent(USER_AGENT)
+            .build();
+        Self {
+            agent: config.into(),
+        }
+    }
+}
+
+impl Default for UreqHttp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HttpClient for UreqHttp {
+    fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<HttpResponse, String> {
+        let mut request = self.agent.get(url);
+        for (key, value) in query {
+            request = request.query(*key, *value);
+        }
+        let mut response = request.call().map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        Ok(HttpResponse { status, body })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    #[serde(default)]
+    track_name: Option<String>,
+    #[serde(default)]
+    artist_name: Option<String>,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    instrumental: Option<bool>,
+    #[serde(default)]
+    plain_lyrics: Option<String>,
+    #[serde(default)]
+    synced_lyrics: Option<String>,
+}
+
+/// The best result so far that is not synced lyrics.
+#[derive(Default)]
+struct Fallback {
+    plain: Option<String>,
+    instrumental: bool,
+}
+
+impl Fallback {
+    /// Returns synced lines if the record has usable ones; otherwise keeps
+    /// what else it offers.
+    fn take(&mut self, record: &Record, timings_fit: bool) -> Option<LyricsState> {
+        let lines = record.synced_lyrics.as_deref().map(lrc::parse);
+        let lines = lines.filter(|l| l.iter().any(|line| !line.text.is_empty()));
+        if let Some(lines) = lines {
+            if timings_fit {
+                return Some(LyricsState::Synced { lines });
+            }
+            let words: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+            self.keep_plain(record.plain_lyrics.as_deref());
+            self.keep_plain(Some(&words.join("\n")));
+        } else {
+            self.keep_plain(record.plain_lyrics.as_deref());
+            self.instrumental |= record.instrumental == Some(true);
+        }
+        None
+    }
+
+    fn keep_plain(&mut self, text: Option<&str>) {
+        if let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) {
+            self.plain.get_or_insert_with(|| text.to_string());
+        }
+    }
+
+    fn finish(self) -> Option<LyricsState> {
+        if let Some(text) = self.plain {
+            return Some(LyricsState::Plain { text });
+        }
+        // One empty line: the whole song is an instrumental gap.
+        self.instrumental.then(|| LyricsState::Synced {
+            lines: vec![LyricLine {
+                start_ms: 0,
+                text: String::new(),
+                words: Vec::new(),
+            }],
+        })
+    }
+}
+
+pub struct LrclibClient<H: HttpClient = UreqHttp> {
+    http: H,
+    base_url: String,
+}
+
+impl LrclibClient<UreqHttp> {
+    pub fn new() -> Self {
+        Self::with_http(UreqHttp::new())
+    }
+}
+
+impl Default for LrclibClient<UreqHttp> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<H: HttpClient> LrclibClient<H> {
+    pub fn with_http(http: H) -> Self {
+        Self {
+            http,
+            base_url: BASE_URL.to_string(),
+        }
+    }
+
+    /// `Ok(None)` is "not found".
+    fn request(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<String>, String> {
+        let url = format!("{}{path}", self.base_url);
+        let response = self
+            .http
+            .get(&url, query)
+            .map_err(|e| format!("Could not reach the lyrics service: {e}"))?;
+        match response.status {
+            200 => Ok(Some(response.body)),
+            // 400 means the server rejects these names; nothing to retry.
+            400 | 404 => Ok(None),
+            status => Err(format!("The lyrics service returned error {status}.")),
+        }
+    }
+
+    fn get(
+        &self,
+        candidate: &Candidate,
+        album: Option<&str>,
+        duration_s: Option<f64>,
+    ) -> Result<Option<Record>, String> {
+        let duration = duration_s.map(|d| d.round().to_string());
+        let mut query = vec![
+            ("artist_name", candidate.artist.as_str()),
+            ("track_name", candidate.title.as_str()),
+        ];
+        query.extend(album.map(|a| ("album_name", a)));
+        query.extend(duration.as_deref().map(|d| ("duration", d)));
+        self.request("/api/get", &query)?
+            .map(|body| parse_json(&body))
+            .transpose()
+    }
+
+    fn search(&self, candidate: &Candidate) -> Result<Vec<Record>, String> {
+        let query = [
+            ("artist_name", candidate.artist.as_str()),
+            ("track_name", candidate.title.as_str()),
+        ];
+        match self.request("/api/search", &query)? {
+            Some(body) => parse_json(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn find(
+        &self,
+        song: &SongQuery,
+        wanted: &dyn Fn() -> bool,
+        fallback: &mut Fallback,
+    ) -> Result<Option<LyricsState>, String> {
+        let mut candidates = names::candidates(&song.title, &song.artist);
+        candidates.retain(|c| !c.artist.is_empty() && !c.title.is_empty());
+        candidates.truncate(MAX_CANDIDATES);
+        let album = Some(song.album.trim()).filter(|a| !a.is_empty());
+        // The server rejects lengths outside 1 to 3600 seconds.
+        let duration =
+            Some(song.duration_ms as f64 / 1000.0).filter(|d| (1.0..=3600.0).contains(d));
+
+        for candidate in &candidates {
+            let albums = if album.is_some() {
+                vec![album, None]
+            } else {
+                vec![None]
+            };
+            for album in albums {
+                if !wanted() {
+                    return Ok(None);
+                }
+                if let Some(record) = self.get(candidate, album, duration)? {
+                    let fits = within(duration, record.duration, VIDEO_TOLERANCE_S);
+                    if candidate.guess && !(fits && duration.is_some()) {
+                        continue;
+                    }
+                    if let Some(found) = fallback.take(&record, fits) {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+        }
+
+        if duration.is_some() {
+            for candidate in &candidates {
+                if !wanted() {
+                    return Ok(None);
+                }
+                if let Some(record) = self.get(candidate, None, None)? {
+                    let fits = within(duration, record.duration, VIDEO_TOLERANCE_S);
+                    if candidate.guess && !(fits && duration.is_some()) {
+                        continue;
+                    }
+                    if let Some(found) = fallback.take(&record, fits) {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+        }
+
+        for candidate in candidates.iter().take(MAX_SEARCHES) {
+            if !wanted() {
+                return Ok(None);
+            }
+            for record in self.search(candidate)? {
+                if !matches(candidate, &record)
+                    || !within(duration, record.duration, SEARCH_TOLERANCE_S)
+                {
+                    continue;
+                }
+                if let Some(found) = fallback.take(&record, true) {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<H: HttpClient> LyricsLookup for LrclibClient<H> {
+    fn lookup(&self, song: &SongQuery, wanted: &dyn Fn() -> bool) -> LyricsState {
+        let mut fallback = Fallback::default();
+        match self.find(song, wanted, &mut fallback) {
+            Ok(Some(found)) => found,
+            Ok(None) => fallback.finish().unwrap_or(LyricsState::NotFound),
+            Err(message) => fallback.finish().unwrap_or(LyricsState::Failed { message }),
+        }
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, String> {
+    serde_json::from_str(body)
+        .map_err(|_| "The lyrics service sent a reply that could not be read.".to_string())
+}
+
+/// True when the lengths are close, or either one is unknown.
+fn within(ours: Option<f64>, theirs: Option<f64>, tolerance: f64) -> bool {
+    match (ours, theirs.filter(|d| *d > 0.0)) {
+        (Some(a), Some(b)) => (a - b).abs() <= tolerance,
+        _ => true,
+    }
+}
+
+fn matches(candidate: &Candidate, record: &Record) -> bool {
+    let same = |ours: &str, theirs: &Option<String>| {
+        theirs
+            .as_deref()
+            .is_some_and(|t| normalise(ours) == normalise(t))
+    };
+    same(&candidate.title, &record.track_name) && same(&candidate.artist, &record.artist_name)
+}
+
+/// Ignores case, Latin accents, punctuation, "&" against "and", and a leading
+/// "the".
+fn normalise(s: &str) -> String {
+    let folded: String = s
+        .nfkd()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .replace('&', " and ")
+        .replace(['\'', '’'], "");
+    let spaced: String = folded
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || is_combining_mark(c) {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.is_empty() {
+        // Titles made only of punctuation, such as "?".
+        return s.trim().to_string();
+    }
+    joined.strip_prefix("the ").unwrap_or(&joined).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::json;
+
+    use super::*;
+
+    type Query = Vec<(String, String)>;
+    type Answer = Box<dyn Fn(&str, &Query) -> Result<HttpResponse, String> + Send + Sync>;
+
+    struct Fake {
+        calls: Mutex<Vec<(String, Query)>>,
+        answer: Answer,
+    }
+
+    impl HttpClient for Fake {
+        fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<HttpResponse, String> {
+            let path = url.strip_prefix(BASE_URL).unwrap().to_string();
+            let query: Query = query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let result = (self.answer)(&path, &query);
+            self.calls.lock().unwrap().push((path, query));
+            result
+        }
+    }
+
+    fn client(
+        answer: impl Fn(&str, &Query) -> Result<HttpResponse, String> + Send + Sync + 'static,
+    ) -> LrclibClient<Fake> {
+        LrclibClient::with_http(Fake {
+            calls: Mutex::new(Vec::new()),
+            answer: Box::new(answer),
+        })
+    }
+
+    fn param<'a>(query: &'a Query, key: &str) -> Option<&'a str> {
+        query
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn reply(status: u16, body: serde_json::Value) -> Result<HttpResponse, String> {
+        Ok(HttpResponse {
+            status,
+            body: body.to_string(),
+        })
+    }
+
+    fn missing() -> Result<HttpResponse, String> {
+        reply(404, json!({"name": "TrackNotFound"}))
+    }
+
+    fn record(duration: f64, synced: Option<&str>, plain: Option<&str>) -> serde_json::Value {
+        json!({"trackName": "Glass Harbor", "artistName": "Mira Vale", "duration": duration,
+               "instrumental": false, "syncedLyrics": synced, "plainLyrics": plain})
+    }
+
+    fn song(duration_ms: u64) -> SongQuery {
+        SongQuery {
+            title: "Glass Harbor".into(),
+            artist: "Mira Vale".into(),
+            album: "Tin Moon".into(),
+            duration_ms,
+        }
+    }
+
+    const SYNCED: &str = "[00:01.00]paper boats\n[00:02.00]tin moon";
+
+    #[test]
+    fn exact_synced_match_takes_one_request() {
+        let c = client(|_, _| reply(200, record(200.0, Some(SYNCED), None)));
+        let state = c.lookup(&song(200_400), &|| true);
+        assert!(matches!(state, LyricsState::Synced { lines } if lines.len() == 2));
+        let calls = c.http.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "/api/get");
+        assert_eq!(param(&calls[0].1, "album_name"), Some("Tin Moon"));
+        assert_eq!(param(&calls[0].1, "duration"), Some("200"));
+    }
+
+    #[test]
+    fn synced_is_preferred_over_an_earlier_plain_result() {
+        let c = client(|_, q| match param(q, "album_name") {
+            Some(_) => reply(200, record(200.0, None, Some("plain words"))),
+            None => reply(200, record(200.0, Some(SYNCED), None)),
+        });
+        assert!(matches!(
+            c.lookup(&song(200_000), &|| true),
+            LyricsState::Synced { .. }
+        ));
+    }
+
+    #[test]
+    fn length_rules_for_videos() {
+        for (length, synced) in [(207.0, true), (260.0, false)] {
+            let c = client(move |path, q| {
+                if path == "/api/get" && param(q, "duration").is_none() {
+                    reply(200, record(200.0, Some(SYNCED), None))
+                } else if path == "/api/get" {
+                    missing()
+                } else {
+                    reply(200, json!([]))
+                }
+            });
+            let state = c.lookup(&song((length * 1000.0) as u64), &|| true);
+            if synced {
+                assert!(matches!(state, LyricsState::Synced { .. }));
+            } else {
+                assert_eq!(
+                    state,
+                    LyricsState::Plain {
+                        text: "paper boats\ntin moon".into()
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_accepts_only_matching_results() {
+        let c = client(|path, _| {
+            if path != "/api/search" {
+                return missing();
+            }
+            let mut wrong_artist = record(200.0, Some("[00:01.00]wrong"), None);
+            wrong_artist["artistName"] = json!("Somebody Else");
+            let wrong_length = record(230.0, Some("[00:01.00]wrong"), None);
+            let mut good = record(202.0, Some("[00:01.00]right"), None);
+            good["artistName"] = json!("MIRA VALE");
+            good["trackName"] = json!("Gláss Harbor!");
+            reply(200, json!([wrong_artist, wrong_length, good]))
+        });
+        match c.lookup(&song(200_000), &|| true) {
+            LyricsState::Synced { lines } => assert_eq!(lines[0].text, "right"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn not_found_and_failed_are_different() {
+        let c = client(|path, _| match path {
+            "/api/get" => missing(),
+            _ => reply(200, json!([])),
+        });
+        assert_eq!(c.lookup(&song(0), &|| true), LyricsState::NotFound);
+
+        for answer in [reply(503, json!({})), Err("offline".to_string())] {
+            let c = client(move |_, _| answer.clone());
+            assert!(matches!(
+                c.lookup(&song(0), &|| true),
+                LyricsState::Failed { .. }
+            ));
+            assert_eq!(c.http.calls.lock().unwrap().len(), 1);
+        }
+
+        let c = client(|_, _| {
+            Ok(HttpResponse {
+                status: 200,
+                body: "<html>".into(),
+            })
+        });
+        assert!(matches!(
+            c.lookup(&song(0), &|| true),
+            LyricsState::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn instrumental_is_an_empty_line() {
+        let c = client(|path, _| {
+            if path == "/api/get" {
+                let mut r = record(200.0, None, None);
+                r["instrumental"] = json!(true);
+                reply(200, r)
+            } else {
+                reply(200, json!([]))
+            }
+        });
+        assert!(matches!(c.lookup(&song(200_000), &|| true),
+            LyricsState::Synced { lines } if lines.len() == 1 && lines[0].text.is_empty()));
+    }
+
+    #[test]
+    fn a_dash_in_a_real_title_does_not_bring_another_songs_words() {
+        let song = SongQuery {
+            title: "Intro - Angel".into(),
+            artist: "Mira Vale".into(),
+            album: String::new(),
+            duration_ms: 90_000,
+        };
+        let c = client(|path, q| match (path, param(q, "artist_name")) {
+            ("/api/get", Some("Intro")) => reply(200, record(240.0, None, Some("other words"))),
+            ("/api/get", _) => missing(),
+            _ => reply(200, json!([])),
+        });
+        assert_eq!(c.lookup(&song, &|| true), LyricsState::NotFound);
+    }
+
+    #[test]
+    fn stops_when_no_longer_wanted() {
+        let c = client(|_, _| missing());
+        c.lookup(&song(200_000), &|| false);
+        assert!(c.http.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn normalising() {
+        assert_eq!(
+            normalise("The Salt & Pepper’s"),
+            normalise("salt and peppers")
+        );
+        assert_ne!(normalise("が"), normalise("か"));
+        assert_eq!(normalise("?"), "?");
+    }
+
+    #[test]
+    fn user_agent_names_the_app() {
+        assert!(USER_AGENT.starts_with("Lytra/"));
+        assert!(USER_AGENT.ends_with("(https://github.com/Ghigog/lytra)"));
+    }
+}
