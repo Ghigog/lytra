@@ -44,10 +44,15 @@ kill -0 $lytra && check "still running" true
 kill -9 $lytra; sleep 3
 if [ -n "$helper" ]; then check "helper ends with the app" bash -c "! kill -0 $helper 2>/dev/null"; fi
 cat "$out/app.log"
-for level in off 1 99; do
+export LYTRA_SPACE_LOG=1
+for level in 2147483647 99; do
   echo "== Trial: space level $level"
   LYTRA_SPACE_LEVEL=$level "$app/MacOS/lytra" --sample 2>&1 & trial=$!
-  sleep 5; mkdir -p "$out/$level"; "$out/swipe" $trial "$out/$level" || true
+  sleep 5; mkdir -p "$out/$level"
+  echo "-- fresh"; "$out/swipe" $trial "$out/$level" | grep -v "^  " || true
+  echo "-- again"; "$out/swipe" $trial "$out/$level" | grep -v "^  " || true
+  echo "-- after clicks, resize and drag"; "$out/backdrop" $trial "$out/$level" | grep -v "^ok" || true
+  "$out/swipe" $trial "$out/$level" | grep -v "^  " || true
   kill -9 $trial; sleep 2
 done
 rm -f "$out/swipe" "$out/backdrop" "$out/publish"
