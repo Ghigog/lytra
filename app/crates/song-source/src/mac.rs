@@ -15,10 +15,21 @@ use crate::track::{Sample, Tracker};
 use crate::{epoch_ms, SourceConfig, SourceEvent, Stop};
 
 const PERL: &str = "/usr/bin/perl";
-/// Runs the adapter and ends it when standard input closes, which also happens
-/// when Lytra crashes. The adapter alone would only notice at its next line.
-const KEEPER: &str =
-    r#""$0" "$@" </dev/null & exec >&-; cat >/dev/null; { kill -9 $!; wait $!; } 2>/dev/null"#;
+/// Runs the adapter and ends it on SIGTERM, or when standard input closes, which
+/// also happens when Lytra crashes. The adapter alone would only notice at its
+/// next line. `cat` runs in the background because a signal interrupts `wait`,
+/// not a running command.
+const KEEPER: &str = r#"
+trap 'stop=1; kill -9 $adapter $input 2>/dev/null' TERM
+exec 3<&0
+"$0" "$@" </dev/null 3<&- &
+adapter=$!
+cat <&3 >/dev/null &
+input=$!
+exec >&- 3<&-
+[ "$stop" ] || wait $input
+{ kill -9 $adapter $input; wait; } 2>/dev/null
+"#;
 const SCRIPT: &str = "mediaremote-adapter.pl";
 const FRAMEWORK: &str = "MediaRemoteAdapter.framework";
 
@@ -116,6 +127,12 @@ impl Adapter {
 
 impl Drop for Adapter {
     fn drop(&mut self) {
+        // Not left to the closed input alone: a process that another thread
+        // starts at the wrong moment can hold a copy of it open.
+        if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: the child has not been waited for, so the id is still its.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
         drop(self.child.stdin.take());
         let _ = self.child.wait();
     }
@@ -293,6 +310,7 @@ mod tests {
     use super::*;
     use crate::{start_with, SourceHandle};
     use std::fs;
+    use std::os::fd::AsFd;
     use std::sync::mpsc::Receiver;
 
     /// A folder holding a stand-in adapter script.
@@ -354,6 +372,26 @@ sleep 600;
         drop(handle);
         assert!(began.elapsed() < Duration::from_secs(1));
         assert!(!Path::new(&format!("/proc/{pid}")).exists() || !cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn ends_even_if_another_process_holds_its_input_open() {
+        let fake = Fake::new("held", "$| = 1; print qq({}\\n); sleep 600;\n");
+        let adapter = Adapter::spawn(&fake.0).expect("started");
+        adapter
+            .lines
+            .recv_timeout(Duration::from_secs(15))
+            .expect("running");
+        let input = adapter.child.stdin.as_ref().expect("a pipe");
+        let _held = input.as_fd().try_clone_to_owned().expect("a copy");
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            drop(adapter);
+            let _ = done.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the adapter ended");
     }
 
     #[test]
