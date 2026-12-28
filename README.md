@@ -78,4 +78,4 @@ Active development is tracked in [**tickets.md**](tickets.md) in the project roo
 ---
 
 ## ⚖️ License
-This project is open-source and created for educational/nostalgia purposes. All lyrics fetched belong to their respective copyright holders.
+Lytra is open source under the [MIT License](LICENSE). The license covers Lytra's own code, not the lyrics it fetches, which belong to their respective copyright holders.
