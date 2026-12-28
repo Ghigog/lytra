@@ -77,6 +77,12 @@ macOS asks for permission to record system audio. Start the app with `--remove-v
 
 The `Vocal removal` workflow plays a test song on a Mac and measures how much voice and music is left.
 
+## Staying still between Mac desktops
+
+`src-tauri/src/mac_space.rs` gives the window a space of its own and takes it off the desktops, so it does not blink when the user
+swipes between them. Keep both steps, and the level of 99, when changing the window: `scripts/ci/swipe.swift` films a switch and
+fails if Lytra is missing from any frame. This uses private macOS functions, like the transparent window.
+
 ## Known limits
 
 - The Mac app is not signed with an Apple developer account, so macOS warns about downloaded copies.

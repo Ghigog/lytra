@@ -16,8 +16,9 @@ use objc2_app_kit::{NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification};
 use objc2_foundation::{NSArray, NSNotification, NSNumber};
 
 const SKYLIGHT: &CStr = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
-/// Above every desktop and full-screen app.
-const LEVEL: c_int = c_int::MAX;
+/// Above every desktop and full-screen app, and below the lock screen. The
+/// largest possible number does not work: with it, the window still blinks.
+const LEVEL: c_int = 99;
 /// Every kind of space a window can be on.
 const ALL_SPACES: c_int = 7;
 
@@ -73,10 +74,6 @@ pub fn keep_after_switches(window_number: isize) {
 
 impl OwnSpace {
     fn create() -> Option<Self> {
-        let level = match std::env::var("LYTRA_SPACE_LEVEL") {
-            Ok(value) => value.parse().ok()?,
-            Err(_) => LEVEL,
-        };
         // SAFETY: these signatures are the ones other Mac apps use for the same
         // functions, which have not changed since macOS 10.
         let own = unsafe {
@@ -84,7 +81,7 @@ impl OwnSpace {
             if library.is_null() {
                 None
             } else {
-                Self::load(library, level)
+                Self::load(library)
             }
         };
         if own.is_none() {
@@ -93,7 +90,7 @@ impl OwnSpace {
         own
     }
 
-    unsafe fn load(library: *mut c_void, level: c_int) -> Option<Self> {
+    unsafe fn load(library: *mut c_void) -> Option<Self> {
         macro_rules! function {
             ($name:literal as $type:ty) => {{
                 let address = libc::dlsym(library, $name.as_ptr());
@@ -129,7 +126,7 @@ impl OwnSpace {
         if space == 0 {
             return None;
         }
-        set_level(skylight.connection, space, level);
+        set_level(skylight.connection, space, LEVEL);
         show(skylight.connection, &ids(&[space]));
         // The window server removes the space when the app ends.
         Some(Self { skylight, space })
@@ -154,26 +151,8 @@ impl OwnSpace {
                 .map(|space| space.as_u64())
                 .filter(|space| *space != self.space)
                 .collect();
-            if std::env::var_os("LYTRA_SPACE_LOG").is_some() {
-                eprintln!(
-                    "spaces: own {}, on {:?}, left {desktops:?}, now {:?}",
-                    self.space,
-                    on.iter().map(|s| s.as_u64()).collect::<Vec<_>>(),
-                    std::time::SystemTime::now()
-                );
-            }
             if !desktops.is_empty() {
                 remove(connection, &window, &ids(&desktops));
-                if std::env::var_os("LYTRA_SPACE_LOG").is_some() {
-                    if let Some(on) =
-                        Retained::from_raw(copy_spaces(connection, ALL_SPACES, &window))
-                    {
-                        eprintln!(
-                            "spaces: after {:?}",
-                            on.iter().map(|s| s.as_u64()).collect::<Vec<_>>()
-                        );
-                    }
-                }
             }
         }
     }

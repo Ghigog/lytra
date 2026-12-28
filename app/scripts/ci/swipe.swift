@@ -31,11 +31,17 @@ func pump(_ seconds: Double) {
 
 /// Control and an arrow key: the same switch and animation as a swipe.
 func switchDesktop(left: Bool) {
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: left ? 123 : 124, keyDown: down)!
-        event.flags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
+    func key(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        event.flags = flags
         event.post(tap: .cghidEventTap)
     }
+    let arrow: CGKeyCode = left ? 123 : 124
+    key(59, true, .maskControl)
+    key(arrow, true, [.maskControl, .maskSecondaryFn, .maskNumericPad])
+    key(arrow, false, [.maskControl, .maskSecondaryFn, .maskNumericPad])
+    // Let go of Control, or later clicks count as right-clicks.
+    key(59, false, [])
 }
 
 let app = NSApplication.shared
