@@ -6,7 +6,7 @@
 
 mod model;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::Deserialize;
 
 pub use model::MODEL_BYTES;
@@ -37,6 +38,30 @@ pub enum Status {
     },
 }
 
+/// What scoring needs, from [`Vocals::set_scoring`] on. Sound is mono at 16 kHz.
+/// `at` counts its samples on one timeline of what is heard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sound {
+    /// The timeline starts again.
+    Restart,
+    /// The voice that was removed, and what is heard instead.
+    Original {
+        at: i64,
+        voice: Vec<f32>,
+        played: Vec<f32>,
+    },
+    Singer {
+        at: i64,
+        sound: Vec<f32>,
+    },
+    Microphone {
+        name: String,
+    },
+    NoMicrophone {
+        message: String,
+    },
+}
+
 /// One line from the helper.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -47,6 +72,21 @@ enum Report {
         delay_ms: u64,
     },
     Hearing,
+    Original {
+        at: i64,
+        voice: String,
+        played: String,
+    },
+    Singer {
+        at: i64,
+        sound: String,
+    },
+    Microphone {
+        name: String,
+    },
+    NoMicrophone {
+        message: String,
+    },
     Failed {
         message: String,
     },
@@ -54,18 +94,40 @@ enum Report {
     Other,
 }
 
+/// 16-bit samples as text.
+fn decode(sound: &str) -> Vec<f32> {
+    let bytes = BASE64_STANDARD.decode(sound).unwrap_or_default();
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0)
+        .collect()
+}
+
 type OnStatus = dyn Fn(Status) + Send + Sync;
+type OnSound = dyn Fn(Sound) + Send + Sync;
 
 struct Run {
     wanted: AtomicBool,
     /// Held while reporting, so that nothing is reported after `stop`.
     telling: Mutex<()>,
     child: Mutex<Option<(Child, Option<ChildStdin>)>>,
+    scoring: Arc<AtomicBool>,
 }
 
 impl Run {
     fn wanted(&self) -> bool {
         self.wanted.load(Ordering::SeqCst)
+    }
+
+    fn tell_scoring(&self) {
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, Some(stdin))) = &mut *child {
+            let on = self.scoring.load(Ordering::SeqCst);
+            // Fails only if the helper has just ended, which is noticed elsewhere.
+            let _ = writeln!(stdin, "score {}", if on { "on" } else { "off" });
+        }
     }
 
     fn stop(&self) {
@@ -92,6 +154,8 @@ pub struct Vocals {
     helper: PathBuf,
     models: PathBuf,
     on_status: Arc<OnStatus>,
+    on_sound: Arc<OnSound>,
+    scoring: Arc<AtomicBool>,
     run: Mutex<Option<Arc<Run>>>,
 }
 
@@ -102,11 +166,14 @@ impl Vocals {
         helper: PathBuf,
         models: PathBuf,
         on_status: impl Fn(Status) + Send + Sync + 'static,
+        on_sound: impl Fn(Sound) + Send + Sync + 'static,
     ) -> Self {
         Self {
             helper,
             models,
             on_status: Arc::new(on_status),
+            on_sound: Arc::new(on_sound),
+            scoring: Arc::default(),
             run: Mutex::new(None),
         }
     }
@@ -117,10 +184,12 @@ impl Vocals {
             wanted: AtomicBool::new(true),
             telling: Mutex::new(()),
             child: Mutex::new(None),
+            scoring: self.scoring.clone(),
         });
         self.replace(Some(run.clone()));
         let (helper, models) = (self.helper.clone(), self.models.clone());
         let on_status = self.on_status.clone();
+        let on_sound = self.on_sound.clone();
         thread::spawn(move || {
             let tell = |status| {
                 let _telling = run.telling.lock().unwrap_or_else(PoisonError::into_inner);
@@ -128,11 +197,26 @@ impl Vocals {
                     on_status(status);
                 }
             };
-            if let Err(message) = follow(&helper, &models, &run, &tell) {
+            let hear = |sound| {
+                if run.wanted() && run.scoring.load(Ordering::SeqCst) {
+                    on_sound(sound);
+                }
+            };
+            if let Err(message) = follow(&helper, &models, &run, &tell, &hear) {
                 tell(Status::Failed { message });
                 run.stop();
             }
         });
+    }
+
+    /// Whether to listen to the microphone and pass sound on. Only while vocals
+    /// are being removed.
+    pub fn set_scoring(&self, on: bool) {
+        self.scoring.store(on, Ordering::SeqCst);
+        let run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(run) = &*run {
+            run.tell_scoring();
+        }
     }
 
     pub fn stop(&self) {
@@ -163,6 +247,7 @@ fn follow(
     models: &std::path::Path,
     run: &Run,
     tell: &dyn Fn(Status),
+    hear: &dyn Fn(Sound),
 ) -> Result<(), String> {
     let model = model::ensure(models, &|| run.wanted(), &|percent| {
         tell(Status::Downloading { percent })
@@ -189,6 +274,9 @@ fn follow(
         run.stop();
         return Ok(());
     }
+    if run.scoring.load(Ordering::SeqCst) {
+        run.tell_scoring();
+    }
 
     let mut delay = Duration::ZERO;
     for line in lines.map_while(Result::ok) {
@@ -196,6 +284,7 @@ fn follow(
             Ok(Report::Preparing) => tell(Status::Preparing),
             Ok(Report::On { delay_ms }) => {
                 delay = Duration::from_millis(delay_ms);
+                hear(Sound::Restart);
                 tell(Status::On {
                     delay,
                     hearing: false,
@@ -205,6 +294,17 @@ fn follow(
                 delay,
                 hearing: true,
             }),
+            Ok(Report::Original { at, voice, played }) => hear(Sound::Original {
+                at,
+                voice: decode(&voice),
+                played: decode(&played),
+            }),
+            Ok(Report::Singer { at, sound }) => hear(Sound::Singer {
+                at,
+                sound: decode(&sound),
+            }),
+            Ok(Report::Microphone { name }) => hear(Sound::Microphone { name }),
+            Ok(Report::NoMicrophone { message }) => hear(Sound::NoMicrophone { message }),
             Ok(Report::Failed { message }) => return Err(message),
             Ok(Report::Other) => {}
             Err(_) => eprintln!("vocals: {line}"),
@@ -227,6 +327,11 @@ mod tests {
 
     /// A stand-in for the helper: a shell script.
     fn vocals(name: &str, script: &str) -> (Vocals, Receiver<Status>, PathBuf) {
+        let (vocals, rx, _, dir) = scored(name, script);
+        (vocals, rx, dir)
+    }
+
+    fn scored(name: &str, script: &str) -> (Vocals, Receiver<Status>, Receiver<Sound>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("lytra-vocals-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -235,10 +340,18 @@ mod tests {
         fs::write(&helper, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
         let (tx, rx) = channel();
-        let vocals = Vocals::new(helper, dir.clone(), move |s| {
-            let _ = tx.send(s);
-        });
-        (vocals, rx, dir)
+        let (sound_tx, sounds) = channel();
+        let vocals = Vocals::new(
+            helper,
+            dir.clone(),
+            move |s| {
+                let _ = tx.send(s);
+            },
+            move |s| {
+                let _ = sound_tx.send(s);
+            },
+        );
+        (vocals, rx, sounds, dir)
     }
 
     fn next(rx: &Receiver<Status>) -> Status {
@@ -261,6 +374,43 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(next(&rx), Status::Off);
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn passes_sound_on_while_scoring() {
+        // Answers "score on" with sound. AEAAwA== is 16384 and -16384.
+        let script = r#"echo '{"delayMs":1500,"state":"on"}'
+            while read line; do case "$line" in
+                "score on") echo '{"state":"original","at":-5,"voice":"AEAAwA==","played":""}'
+                            echo '{"state":"singer","at":7,"sound":"AEA="}' ;;
+                *) echo '{"state":"hearing"}' ;;
+            esac; done"#;
+        let (vocals, rx, sounds, dir) = scored("score", script);
+        vocals.set_scoring(true);
+        vocals.start();
+        let next_sound = || sounds.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(next_sound(), Sound::Restart);
+        let voice = vec![0.5, -0.5];
+        assert_eq!(
+            next_sound(),
+            Sound::Original {
+                at: -5,
+                voice,
+                played: vec![]
+            }
+        );
+        assert_eq!(
+            next_sound(),
+            Sound::Singer {
+                at: 7,
+                sound: vec![0.5]
+            }
+        );
+        vocals.set_scoring(false);
+        while !matches!(next(&rx), Status::On { hearing: true, .. }) {}
+        vocals.stop();
+        assert!(sounds.recv_timeout(Duration::from_millis(100)).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 

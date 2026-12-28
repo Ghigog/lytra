@@ -1,4 +1,6 @@
 """Makes the test song and measures how much voice and music a recording holds."""
+import base64
+import json
 import sys
 import wave
 
@@ -77,7 +79,36 @@ def steady(path, allowed):
         sys.exit("FAIL: the sound stayed away")
 
 
+def singer(folder):
+    """The voice as LYTRA_SINGER takes it: 16 kHz, 32-bit floats."""
+    voice = read(f"{folder}/voice.wav")
+    size = len(voice) * 16000 // RATE
+    spectrum = np.fft.rfft(voice)[: size // 2 + 1]
+    (np.fft.irfft(spectrum, size) * size / len(voice)).astype("<f4").tofile(f"{folder}/singer.f32")
+
+
+def unpack(folder, log):
+    """Puts the sound in the helper's reports into files for the scoring example."""
+    parts = {"voice": {}, "played": {}, "sound": {}}
+    for line in open(log):
+        if '"at"' in line:
+            report = json.loads(line)
+            for name in parts.keys() & report.keys():
+                parts[name][report["at"]] = np.frombuffer(base64.b64decode(report[name]), "<i2")
+    start = max(min(pieces) for pieces in parts.values())
+    for name, pieces in parts.items():
+        end = max(at + len(piece) for at, piece in pieces.items())
+        whole = np.zeros(end - min(min(pieces), start), "<f4")
+        for at, piece in pieces.items():
+            whole[at - min(min(pieces), start) :][: len(piece)] = piece / 32768
+        whole[start - min(min(pieces), start) :].tofile(f"{folder}/{name}.f32")
+        print(f"{name}: {len(pieces)} pieces from {min(pieces)}, {len(whole) / 16000:.1f} s, loudest {np.abs(whole).max():.3f}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] in ("singer", "unpack"):
+        {"singer": singer, "unpack": unpack}[sys.argv[1]](*sys.argv[2:])
+        sys.exit()
     if sys.argv[1] == "steady":
         steady(sys.argv[2], 16)
         sys.exit()

@@ -8,7 +8,7 @@ use lytra_vocals::{Status, Vocals};
 use tauri::menu::{CheckMenuItem, MenuItem};
 use tauri::{App, AppHandle, Manager, Wry};
 
-use crate::Playback;
+use crate::{singing, Playback};
 
 pub struct Items {
     pub switch: CheckMenuItem<Wry>,
@@ -49,7 +49,8 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     };
     let models = app.path().app_local_data_dir()?.join("models");
     let handle = app.handle().clone();
-    app.manage(Vocals::new(helper, models, move |status| {
+    let sound_handle = handle.clone();
+    let on_status = move |status| {
         println!("vocals: {status:?}");
         let delay = match status {
             Status::On { delay, .. } => delay,
@@ -63,11 +64,19 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                 let on = !matches!(status, Status::Off | Status::Failed { .. });
                 let _ = items.switch.set_checked(on);
                 let _ = items.status.set_text(describe(&status));
+                if !on {
+                    singing::end(&app);
+                }
             }
         });
-    }));
+    };
+    let on_sound = move |sound| singing::hear(&sound_handle, sound);
+    app.manage(Vocals::new(helper, models, on_status, on_sound));
     if std::env::args().any(|arg| arg == "--remove-vocals") {
         app.state::<Vocals>().start();
+    }
+    if std::env::args().any(|arg| arg == "--score") {
+        singing::begin(app.handle());
     }
     Ok(())
 }
@@ -89,6 +98,17 @@ fn describe(status: &Status) -> String {
             "Waiting for sound. If a song is playing, allow System Audio Recording.".into()
         }
         Status::Failed { message } => format!("Stopped: {message}"),
+    }
+}
+
+/// Turns it on if it is off.
+pub fn start(app: &AppHandle) {
+    let (Some(items), Some(vocals)) = (app.try_state::<Items>(), app.try_state::<Vocals>()) else {
+        return;
+    };
+    if !items.switch.is_checked().unwrap_or(false) {
+        let _ = items.switch.set_checked(true);
+        vocals.start();
     }
 }
 

@@ -83,16 +83,16 @@ final class Resampler {
     }
 }
 
-private func check(_ status: OSStatus, _ what: String) throws {
+func check(_ status: OSStatus, _ what: String) throws {
     if status != noErr { throw Failure("\(what) failed (\(status)).") }
 }
 
-private func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
                                mElement: kAudioObjectPropertyElementMain)
 }
 
-private let system = AudioObjectID(kAudioObjectSystemObject)
+let system = AudioObjectID(kAudioObjectSystemObject)
 
 func defaultOutput() throws -> AudioObjectID {
     var where_ = address(kAudioHardwarePropertyDefaultOutputDevice)
@@ -150,6 +150,25 @@ final class Live {
     private let missed = OSAllocatedUnfairLock(initialState: 0)
     private let lastPlayed = OSAllocatedUnfairLock(initialState: uptime())
     private let slowest = OSAllocatedUnfairLock(initialState: 0.0)
+
+    /// Where in the processed sound the output is, and when that is heard.
+    private let heardAt = OSAllocatedUnfairLock<(index: Int, host: UInt64)?>(initialState: nil)
+    private let firstSound = OSAllocatedUnfairLock<Int?>(initialState: nil)
+    /// Gets each piece of processed sound, with where it starts in seconds: the
+    /// voice that was removed and what is left, both as mono at 44.1 kHz.
+    private let listener = OSAllocatedUnfairLock<((Double, [Float], [Float]) -> Void)?>(uncheckedState: nil)
+
+    func listen(_ to: ((Double, [Float], [Float]) -> Void)?) { listener.withLockUnchecked { $0 = to } }
+
+    /// What is heard at a time of the Mac's clock, in seconds from the start of the processed sound.
+    func position(at host: UInt64) -> Double? {
+        guard let (index, then) = heardAt.withLock({ $0 }) else { return nil }
+        let apart = Double(AudioConvertHostTimeToNanos(max(host, then) - min(host, then))) / 1e9
+        return Double(index) / rate + (host < then ? -apart : apart)
+    }
+
+    /// Where the first sound that is not silence will be heard.
+    var firstSoundAt: Double? { firstSound.withLock { $0 }.map { Double($0) / rate } }
 
     /// Whether anything but silence has arrived. Without permission macOS sends only zeros.
     var hasHeardSound: Bool { heard.withLock { $0 } }
@@ -215,6 +234,7 @@ final class Live {
         let behind = Int(delay * rate) - early
         let sound = heard, gaps = missed, latest = lastPlayed, longest = slowest
         let second = Int(rate)
+        let clock = heardAt, first = firstSound, listener = listener, outputRate = rate
 
         let thread = Thread { [stopping, done] in
             defer { done.signal() }
@@ -239,9 +259,11 @@ final class Live {
                         let hop = remover.hop
                         let began = uptime()
                         Stall.ifAsked()
-                        let out = try autoreleasepool {
-                            try toOutput.convert(remover.process((Array(waiting.left[..<hop]), Array(waiting.right[..<hop]))))
+                        let (left, out) = try autoreleasepool {
+                            let left = try remover.process((Array(waiting.left[..<hop]), Array(waiting.right[..<hop])))
+                            return (left, try toOutput.convert(left))
                         }
+                        let start = Double(cleaned.written) / outputRate
                         let took = uptime() - began
                         // Falls slowly, so that one slow hop is remembered for a while.
                         longest.withLock { $0 = max(took, $0 * 0.9) }
@@ -250,6 +272,9 @@ final class Live {
                         // In small pieces, so that playback never waits long for the lock.
                         for at in stride(from: 0, to: out.left.count, by: 512) {
                             cleaned.write(min(512, out.left.count - at)) { (out.left[at + $0], out.right[at + $0]) }
+                        }
+                        if let listen = listener.withLockUnchecked({ $0 }) {
+                            listen(start, remover.removed, zip(left.left, left.right).map { ($0 + $1) / 2 })
                         }
                     }
                 }
@@ -261,7 +286,7 @@ final class Live {
         thread.stackSize = 8 << 20
 
         var played = 0
-        try check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, queue) { _, input, _, output, _ in
+        try check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, queue) { _, input, _, output, outputTime in
             let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             let outputs = UnsafeMutableAudioBufferListPointer(output)
             latest.withLock { $0 = uptime() }
@@ -269,18 +294,24 @@ final class Live {
             guard let tapped = inputs.last, let from = tapped.mData?.assumingMemoryBound(to: Float.self) else { return }
             let frames = Int(tapped.mDataByteSize) / 8
             var loud = false
+            let before = captured.written
             captured.write(frames) {
                 let pair = (from[$0 * 2], from[$0 * 2 + 1])
                 loud = loud || pair.0 != 0 || pair.1 != 0
                 return pair
             }
-            if loud { sound.withLock { $0 = true } }
+            if loud {
+                sound.withLock { $0 = true }
+                first.withLock { $0 = $0 ?? before + early }
+            }
 
             for buffer in outputs { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
             guard let first = outputs.first, let to = first.mData?.assumingMemoryBound(to: Float.self) else { return }
             let channels = Int(first.mNumberChannels)
             let other = channels == 1 && outputs.count > 1 ? outputs[1].mData?.assumingMemoryBound(to: Float.self) : nil
             let start = played - behind
+            let time = outputTime.pointee
+            if time.mFlags.contains(.hostTimeValid) { clock.withLock { $0 = (start, time.mHostTime) } }
             let late = start + frames - max(cleaned.written, start)
             if start >= 0, late > 0 { gaps.withLock { $0 += late } }
             cleaned.read(from: start, min(frames, Int(first.mDataByteSize) / (4 * channels))) { i, l, r in

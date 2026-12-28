@@ -1,0 +1,437 @@
+//! Compares someone singing along with the original singer.
+//!
+//! Everything is on one timeline, counted in samples at 16 kHz: the sound as it
+//! is heard after vocal removal. The voice that was removed is the melody to
+//! follow. It arrives a little before the moment it would have been heard.
+
+mod notes;
+pub mod pitch;
+mod rating;
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use sonora::config::EchoCanceller;
+use sonora::{AudioProcessing, Config, StreamConfig};
+
+use notes::Note;
+use pitch::{Detector, Frame, PitchStream, HOP, RATE};
+pub use rating::{Hint, Rating};
+use rating::{Sung, REACH, SLACK};
+
+/// Notes shorter than this are ornaments that nobody can be expected to hit.
+const SHORTEST: usize = 8;
+/// The voice is split into notes once it has been quiet for this many frames, or at the latest after `LONGEST`.
+const BREATH: usize = 10;
+const LONGEST: usize = 500;
+/// Sound that is this much quieter than the loud parts is what the vocal remover left over, or a backing voice.
+const FAINT_DB: f32 = 25.0;
+/// Echo cancelling works in steps of 10 ms.
+const STEP: usize = RATE / 100;
+/// Larger jumps in the microphone's timeline start everything again.
+const JUMP: i64 = RATE as i64;
+
+/// Sound that arrives in pieces with a position. Fills small holes and drops overlaps.
+#[derive(Default)]
+struct Track {
+    /// Position of the first sample, and of the next one expected.
+    range: Option<(i64, i64)>,
+}
+
+impl Track {
+    /// What to append, or `None` if the piece does not continue this track.
+    fn fit(&mut self, at: i64, sound: &[f32]) -> Option<Vec<f32>> {
+        let (_, end) = self.range.get_or_insert((at, at));
+        let gap = at - *end;
+        if gap.abs() >= JUMP {
+            return None;
+        }
+        // The two sound devices' clocks differ a little; that is not a gap.
+        let mut piece = Vec::with_capacity(sound.len());
+        if gap > STEP as i64 {
+            piece.resize(gap as usize, 0.0);
+            piece.extend_from_slice(sound);
+        } else if gap < -(STEP as i64) {
+            piece.extend(sound.iter().skip(-gap as usize));
+        } else {
+            piece.extend_from_slice(sound);
+        }
+        *end += piece.len() as i64;
+        Some(piece)
+    }
+
+    fn start(&self) -> i64 {
+        self.range.map_or(0, |(start, _)| start)
+    }
+}
+
+/// The original singer.
+struct Original {
+    track: Track,
+    stream: PitchStream,
+    /// Not yet split into notes. The first is frame `first` of the track.
+    frames: Vec<Frame>,
+    first: usize,
+    /// How loud recent singing was.
+    loudness: VecDeque<f32>,
+}
+
+/// The person at the microphone.
+struct Singer {
+    track: Track,
+    stream: PitchStream,
+    canceller: AudioProcessing,
+    /// Less than one `STEP`.
+    waiting: Vec<f32>,
+    /// Pitch of each frame, not a number where nobody sings.
+    frames: Vec<f32>,
+}
+
+pub struct Scorer {
+    detector: Arc<Detector>,
+    original: Original,
+    singer: Singer,
+    /// What Lytra played, for removing it from the microphone's sound.
+    played: Track,
+    played_sound: VecDeque<f32>,
+    /// Notes that nobody can have finished singing yet.
+    ahead: VecDeque<Note>,
+    sung: Vec<Sung>,
+    /// Of `sung`, how many had their hint.
+    hinted: usize,
+}
+
+impl Default for Scorer {
+    fn default() -> Self {
+        let detector = Arc::new(Detector::default());
+        Self {
+            original: Original::new(&detector),
+            singer: Singer::new(&detector),
+            detector,
+            played: Track::default(),
+            played_sound: VecDeque::new(),
+            ahead: VecDeque::new(),
+            sung: Vec::new(),
+            hinted: 0,
+        }
+    }
+}
+
+impl Original {
+    fn new(detector: &Arc<Detector>) -> Self {
+        Self {
+            track: Track::default(),
+            stream: PitchStream::new(detector.clone()),
+            frames: Vec::new(),
+            first: 0,
+            loudness: VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, sound: &[f32]) -> Vec<Note> {
+        let new = self.stream.push(sound);
+        for frame in new.iter().filter(|f| f.confidence > 0.5) {
+            self.loudness.push_back(frame.loudness_db);
+        }
+        while self.loudness.len() > 2000 {
+            self.loudness.pop_front();
+        }
+        self.frames.extend(new);
+
+        // Up to the last pause for breath, so that no note is cut in two.
+        let quiet = |f: &Frame| f.confidence < 0.3;
+        let mut end = 0;
+        let mut pause = 0;
+        for (i, frame) in self.frames.iter().enumerate() {
+            pause = if quiet(frame) { pause + 1 } else { 0 };
+            if pause >= BREATH {
+                end = i + 1;
+            }
+        }
+        if self.frames.len() - end > LONGEST {
+            end = self.frames.len();
+        }
+        let part: Vec<Frame> = self.frames.drain(..end).collect();
+        let first = self.first;
+        self.first += end;
+
+        let mut sorted: Vec<f32> = self.loudness.iter().copied().collect();
+        sorted.sort_unstable_by(f32::total_cmp);
+        let loud = sorted.get(sorted.len() * 9 / 10).copied().unwrap_or(0.0);
+        notes::split(&part)
+            .into_iter()
+            .filter(|n| n.end - n.start >= SHORTEST && n.loudness_db > loud - FAINT_DB)
+            .map(|n| Note {
+                start: n.start + first,
+                end: n.end + first,
+                ..n
+            })
+            .collect()
+    }
+}
+
+impl Singer {
+    fn new(detector: &Arc<Detector>) -> Self {
+        let config = Config {
+            echo_canceller: Some(EchoCanceller::default()),
+            ..Default::default()
+        };
+        let mono = StreamConfig::new(RATE as u32, 1);
+        Self {
+            track: Track::default(),
+            stream: PitchStream::new(detector.clone()),
+            canceller: AudioProcessing::builder()
+                .config(config)
+                .capture_config(mono)
+                .render_config(mono)
+                .build(),
+            waiting: Vec::new(),
+            frames: Vec::new(),
+        }
+    }
+
+    /// Takes what the speakers played out of what the microphone heard.
+    fn cancel(&mut self, played: &[f32], heard: &[f32]) -> [f32; STEP] {
+        let mut ignored = [0.0; STEP];
+        let mut voice = [0.0; STEP];
+        let done = self
+            .canceller
+            .process_render_f32(&[played], &mut [&mut ignored])
+            .and_then(|_| {
+                self.canceller
+                    .process_capture_f32(&[heard], &mut [&mut voice])
+            });
+        if done.is_err() {
+            voice.copy_from_slice(heard);
+        }
+        voice
+    }
+}
+
+impl Scorer {
+    /// The timeline starts again, as when the sound output changes. Keeps what was sung.
+    pub fn restart(&mut self) {
+        self.original = Original::new(&self.detector);
+        self.singer = Singer::new(&self.detector);
+        self.played = Track::default();
+        self.played_sound.clear();
+        self.ahead.clear();
+    }
+
+    /// The removed voice, and what will be heard instead of the original.
+    pub fn original(&mut self, at: i64, voice: &[f32], played: &[f32]) {
+        let (Some(voice), Some(played)) = (
+            self.original.track.fit(at, voice),
+            self.played.fit(at, played),
+        ) else {
+            self.restart();
+            return self.original(at, voice, played);
+        };
+        self.ahead.extend(self.original.push(&voice));
+        self.played_sound.extend(played);
+        while self.played_sound.len() > 30 * RATE {
+            self.played_sound.pop_front();
+        }
+    }
+
+    /// What the microphone heard. `song_ms` is where the song is now. Returns a
+    /// hint at the end of each phrase.
+    pub fn microphone(&mut self, at: i64, sound: &[f32], song_ms: u64) -> Option<Hint> {
+        let Some(piece) = self.singer.track.fit(at, sound) else {
+            self.singer = Singer::new(&self.detector);
+            return self.microphone(at, sound, song_ms);
+        };
+        let mut position =
+            self.singer.track.range?.1 - (piece.len() + self.singer.waiting.len()) as i64;
+        self.singer.waiting.extend(piece);
+        let played_from = self.played.range.map_or(0, |r| r.1) - self.played_sound.len() as i64;
+        let waiting = std::mem::take(&mut self.singer.waiting);
+        let (steps, rest) = waiting.as_chunks::<STEP>();
+        let mut voice = Vec::with_capacity(waiting.len());
+        for heard in steps {
+            let played: [f32; STEP] = std::array::from_fn(|i| {
+                usize::try_from(position + i as i64 - played_from)
+                    .ok()
+                    .and_then(|i| self.played_sound.get(i).copied())
+                    .unwrap_or(0.0)
+            });
+            voice.extend(self.singer.cancel(&played, heard));
+            position += STEP as i64;
+        }
+        self.singer.waiting = rest.to_vec();
+        let frames = self.singer.stream.push(&voice);
+        self.singer.frames.extend(frames.iter().map(|f| {
+            if f.confidence >= 0.5 {
+                f.pitch
+            } else {
+                f32::NAN
+            }
+        }));
+        self.collect(song_ms);
+        self.hint()
+    }
+
+    /// Takes the notes that everyone has had the time to sing.
+    fn collect(&mut self, song_ms: u64) {
+        // How many frames the singer's track is ahead of the original's.
+        let offset = (self.singer.track.start() - self.original.track.start()) / HOP as i64;
+        let known = self.singer.frames.len() as i64;
+        while let Some(note) = self.ahead.front() {
+            let start = note.start as i64 - offset - SLACK as i64;
+            let end = note.end as i64 - offset + (REACH + SLACK) as i64;
+            if end > known {
+                break;
+            }
+            let note = self.ahead.pop_front().expect("just seen");
+            if start < 0 {
+                continue; // the microphone was off
+            }
+            let now = self.singer.track.range.map_or(0, |r| r.1) - self.original.track.start();
+            let ago = (now - (note.start * HOP) as i64).max(0) as u64 * 1000 / RATE as u64;
+            self.sung.push(Sung {
+                start: note.start,
+                end: note.end,
+                pitch: note.pitch,
+                song_ms: song_ms.saturating_sub(ago),
+                heard: self.singer.frames[start as usize..end as usize].to_vec(),
+            });
+        }
+    }
+
+    fn hint(&mut self) -> Option<Hint> {
+        let phrase = &self.sung[self.hinted.min(self.sung.len())..];
+        let (first, last) = (phrase.first()?, phrase.last()?);
+        // The next note is known, as the original is always ahead.
+        let pause = self
+            .ahead
+            .front()
+            .is_none_or(|next| next.start > last.end + 30);
+        if !pause && last.end.saturating_sub(first.start) < 500 {
+            return None;
+        }
+        let hint = rating::hint(&self.sung, self.hinted);
+        self.hinted = self.sung.len();
+        hint
+    }
+
+    /// How it goes so far. `None` until there is enough to say something.
+    pub fn rating(&self) -> Option<Rating> {
+        rating::rate(&self.sung)
+    }
+
+    /// The person went back in the song, so what they sang from there on will be sung again.
+    pub fn back_to(&mut self, song_ms: u64) {
+        self.sung.retain(|s| s.song_ms < song_ms);
+        self.hinted = self.sung.len();
+        self.skip();
+    }
+
+    /// Another song begins. Returns how this one went.
+    pub fn finish(&mut self) -> Option<Rating> {
+        let rating = self.rating();
+        self.sung.clear();
+        self.hinted = 0;
+        self.skip();
+        rating
+    }
+
+    /// Forgets notes from before now that are not collected yet.
+    fn skip(&mut self) {
+        let now = self.singer.track.range.map_or(0, |r| r.1) - self.original.track.start();
+        while self
+            .ahead
+            .front()
+            .is_some_and(|n| ((n.start * HOP) as i64) < now)
+        {
+            self.ahead.pop_front();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TUNE: [f32; 8] = [57.0, 60.0, 62.0, 64.0, 60.0, 65.0, 62.0, 57.0];
+
+    /// Sings the tune over and over: half a second a note, with a breath after every fourth.
+    fn sing(seconds: usize, change: impl Fn(f32) -> f32) -> Vec<f32> {
+        let note = RATE / 2;
+        let mut phase = 0.0f32;
+        (0..seconds * RATE)
+            .map(|i| {
+                let (n, at) = (i / note, i % note);
+                if n % 5 == 4 {
+                    return 0.0;
+                }
+                let pitch = change(TUNE[(n - n / 5) % 8]);
+                phase = (phase + 440.0 * ((pitch - 69.0) / 12.0).exp2() / RATE as f32).fract();
+                let fade = (at.min(note - at) as f32 / 400.0).min(1.0);
+                (1..6)
+                    .map(|h| (std::f32::consts::TAU * phase * h as f32).sin() / h as f32)
+                    .sum::<f32>()
+                    * 0.2
+                    * fade
+            })
+            .collect()
+    }
+
+    /// Feeds both singers in the pieces that the app gets.
+    fn run(scorer: &mut Scorer, original: &[f32], singer: &[f32]) -> Vec<Hint> {
+        let quiet = vec![0.0; original.len()];
+        let mut hints = Vec::new();
+        for at in (0..original.len()).step_by(2 * RATE) {
+            let end = (at + 2 * RATE).min(original.len());
+            scorer.original(at as i64, &original[at..end], &quiet[at..end]);
+            for from in (at..end).step_by(1603) {
+                let to = (from + 1603).min(end);
+                let song_ms = to as u64 / 16;
+                hints.extend(scorer.microphone(from as i64, &singer[from..to], song_ms));
+            }
+        }
+        hints
+    }
+
+    fn score(singer: &[f32]) -> (Option<Rating>, Hint) {
+        let mut scorer = Scorer::default();
+        let hints = run(&mut scorer, &sing(30, |p| p), singer);
+        (scorer.finish(), *hints.last().unwrap())
+    }
+
+    #[test]
+    fn tells_good_from_bad() {
+        let (rating, hint) = score(&sing(30, |p| p));
+        assert!(rating.unwrap().score > 95, "{rating:?}");
+        assert_eq!(hint, Hint::SpotOn);
+
+        // An octave lower and a quarter of a second late is just as good.
+        let mut late = vec![0.0; RATE / 4];
+        late.extend(sing(30, |p| p - 12.0));
+        let (rating, hint) = score(&late[..30 * RATE]);
+        assert!(rating.unwrap().score > 95, "{rating:?}");
+        assert_eq!(hint, Hint::SpotOn);
+
+        let (rating, hint) = score(&sing(30, |p| p - 1.3));
+        assert!(rating.unwrap().score < 40, "{rating:?}");
+        assert_eq!(hint, Hint::Low);
+
+        let (rating, hint) = score(&vec![0.0; 30 * RATE]);
+        assert_eq!((rating, hint), (None, Hint::Quiet));
+    }
+
+    #[test]
+    fn going_back_replaces_what_was_sung() {
+        let mut scorer = Scorer::default();
+        run(&mut scorer, &sing(20, |p| p), &sing(20, |p| p - 1.4));
+        let sung = scorer.sung.len();
+        assert!(sung > 25, "{sung}");
+        scorer.back_to(10_000);
+        assert!((10..20).contains(&scorer.sung.len()));
+        scorer.back_to(0);
+        scorer.restart();
+        run(&mut scorer, &sing(20, |p| p), &sing(20, |p| p));
+        assert!(scorer.rating().unwrap().score > 95);
+        scorer.finish();
+        assert_eq!(scorer.rating(), None);
+    }
+}

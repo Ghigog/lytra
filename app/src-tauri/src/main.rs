@@ -5,6 +5,7 @@ mod geometry;
 mod mac_space;
 mod overlay;
 mod platform;
+mod singing;
 mod tray;
 mod vocals;
 
@@ -28,6 +29,7 @@ struct Snapshot {
     song: SourceEvent,
     lyrics: LyricsState,
     overlay: OverlayState,
+    singing: singing::View,
     sample: bool,
 }
 
@@ -79,6 +81,7 @@ fn snapshot(
     overlay: State<'_, Overlay>,
     sample: State<'_, Sample>,
     guess: State<'_, GuessWords>,
+    singing: State<'_, singing::Singing>,
 ) -> Snapshot {
     Snapshot {
         song: playback
@@ -88,6 +91,7 @@ fn snapshot(
             .clone(),
         lyrics: guess.apply(playback.session.lyrics()),
         overlay: overlay.state(),
+        singing: singing.view(),
         sample: sample.is_on(),
     }
 }
@@ -102,6 +106,7 @@ fn start_playback(app: &AppHandle) {
             let _ = lyrics_app.emit("lyrics", state);
         }),
         delayed: Delayed::new(move |event| {
+            singing::follow(&song_app, &event);
             let playback = song_app.state::<Playback>();
             *playback.song.lock().unwrap_or_else(PoisonError::into_inner) = event.clone();
             let _ = song_app.emit("song", &event);
@@ -134,6 +139,7 @@ fn main() {
             });
         }))
         .manage(Overlay::default())
+        .manage(singing::Singing::default())
         .manage(GuessWords(AtomicBool::new(false)))
         .manage(Sample(AtomicBool::new(
             std::env::args().any(|arg| arg == "--sample"),

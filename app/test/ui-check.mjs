@@ -344,6 +344,29 @@ await check('the title section is as wide as its text, up to a limit', async () 
   await page.close();
 });
 
+await check('singing shows a score and hints, and a rating that goes away', async () => {
+  const page = await open('', { tauri: true });
+  await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines });
+  await emit(page, 'song', song(9000, { playing: false }));
+  const singing = page.locator('#singing');
+  assert.equal(await singing.isVisible(), false);
+  await emit(page, 'singing', { on: true, score: null, hint: null });
+  assert.equal((await singing.innerText()).trim(), 'Sing along');
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '72 A bit low ↓');
+  await page.clock.install();
+  await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
+  assert.equal(await page.locator('#rating').isVisible(), true);
+  assert.equal(await page.locator('#lines').isVisible(), false);
+  assert.equal(await page.locator('#rating-head').textContent(), 'Great singing');
+  await page.clock.fastForward(9000);
+  assert.equal(await page.locator('#rating').isVisible(), false);
+  assert.equal(await page.locator('#lines').isVisible(), true);
+  await emit(page, 'singing', { on: false, score: null, hint: null });
+  assert.equal(await singing.isVisible(), false);
+  await page.close();
+});
+
 await check('window resize and reduced motion', async () => {
   const page = await open('', { tauri: true, reducedMotion: 'reduce' });
   await emit(page, 'lyrics', { kind: 'synced', lines: [timedLine(0, 4000, 'one two three four')] });

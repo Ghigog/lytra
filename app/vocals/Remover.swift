@@ -75,6 +75,9 @@ final class Remover {
     /// From a sample going in to the same sample coming out, without the time the model takes.
     var delay: Int { hop + Self.lookahead + Self.fade }
 
+    /// The voice taken out of what `process` last returned, as mono.
+    private(set) var removed: [Float] = []
+
     private let window: Int
     private let separate: (Stereo) throws -> Stereo
     private var history: Stereo
@@ -98,6 +101,7 @@ final class Remover {
         let voice = quiet ? history : try separate(history)
 
         let end = window - Self.lookahead - Self.fade
+        removed = [Float](repeating: 0, count: hop)
         func join(_ mix: [Float], _ voice: [Float], _ tail: inout [Float]) -> [Float] {
             var out = [Float](repeating: 0, count: hop)
             for i in 0..<hop {
@@ -108,7 +112,9 @@ final class Remover {
                     v = v * share + tail[i] * (1 - share)
                 }
                 // Rather some voice than no sound, should the model give nonsense.
-                out[i] = max(-1, min(1, mix[at] - (v.isFinite ? v : 0)))
+                v = v.isFinite ? v : 0
+                out[i] = max(-1, min(1, mix[at] - v))
+                removed[i] += v / 2
             }
             tail = Array(voice[end..<(end + Self.fade)])
             return out

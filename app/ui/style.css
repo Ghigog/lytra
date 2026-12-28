@@ -121,6 +121,33 @@ html, body {
   text-overflow: ellipsis;
 }
 
+/* how the singing goes: a small glass bead with the score, then a hint */
+#singing {
+  display: flex;
+  align-items: center;
+  gap: .45em;
+  width: 9.4em; /* the longest hint, so that hints do not move the lyrics */
+  margin-top: 5px;
+  font-size: clamp(11px, min(7.6vh, 1.8vw), 21px);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--ink);
+  --bead: #3567c4;
+}
+#singing[hidden] { display: none; }
+#singing b {
+  padding: 0 .55em;
+  border-radius: 1em;
+  color: #fff;
+  text-shadow: 0 1px 1px rgb(4 22 48 / .5);
+  background: linear-gradient(rgb(255 255 255 / .55), rgb(255 255 255 / .05) 50%, transparent), var(--bead);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 1px 3px 1px rgb(6 30 70 / .4);
+}
+#singing b:empty { display: none; }
+#singing[data-hint="spotOn"], #singing[data-hint="nice"] { --bead: #0b7f6b; }
+#singing:is([data-hint="low"], [data-hint="high"], [data-hint="offTune"]) { --bead: #7440e0; }
+
 /* In narrow windows the words matter more than the mark. */
 @media (max-width: 560px) {
   #glass { grid-template-columns: fit-content(31%) minmax(0, 1fr); }
@@ -243,6 +270,40 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
   background: radial-gradient(circle at 35% 30%, #fff, #62cfe8 45%, #4a6fe0);
 }
 #help b { color: var(--ink); }
+
+/* ---- the rating at the end of a song ---- */
+
+body.rated #stage > * { display: none; }
+#stage > #rating { align-items: center; gap: clamp(12px, 2.4vw, 28px); text-shadow: var(--halo); }
+body.rated #stage > #rating { display: flex; }
+#rating > div { min-width: 0; }
+#rating-score {
+  flex: none;
+  min-width: 1.7em;
+  padding: 0 .2em;
+  border-radius: 1em;
+  font-size: calc(var(--lyric) * 1.5);
+  font-weight: 800;
+  line-height: 1.7;
+  text-align: center;
+  color: #fff;
+  text-shadow: 0 1px 2px rgb(4 22 48 / .6);
+  background:
+    linear-gradient(rgb(255 255 255 / .7), rgb(255 255 255 / .08) 48%, transparent 50%),
+    radial-gradient(circle at 50% 100%, #46d3e6, #3567c4 55%, #5526c4);
+  box-shadow: 0 0 0 2px rgb(255 255 255 / .9), 0 2px 8px 1px rgb(6 30 70 / .45);
+}
+#rating-head { font-size: calc(var(--lyric) * .9); font-weight: 700; line-height: 1.25; }
+#rating-detail {
+  font-size: clamp(11.5px, min(8vh, 2vw), 19px);
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 
 /* ---- handle: a glass bead ---- */
 

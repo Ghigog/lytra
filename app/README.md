@@ -6,6 +6,7 @@ The replacement for the Godot app in the repository root. See PRD 0. Godot ignor
 | --- | --- |
 | `crates/core` | Lyrics lookup, name cleanup, timing. No platform code. |
 | `crates/song-source` | Song detection. The only place with platform-specific detection code. |
+| `crates/score` | Compares someone singing along with the original singer: pitch, notes, hints, score. |
 | `crates/vocals` | Turns vocal removal on and off: downloads the model, runs the helper. |
 | `vocals` | The helper that removes vocals from other apps' sound. Swift, Mac only. |
 | `src-tauri` | The app: the floating window, tray menu, and wiring. |
@@ -24,13 +25,15 @@ App to interface, as Tauri events. Payloads are the JSON form of the types in `c
 | `song` | `SourceEvent` |
 | `lyrics` | `LyricsState` |
 | `overlay` | `{ "corner": "topLeft" \| "topRight" \| "bottomRight" \| "bottomLeft", "resizing": bool }` |
+| `singing` | `{ "on": bool, "score": number or null, "hint": "spotOn" \| "nice" \| "low" \| "high" \| "offTune" \| "quiet" or null }` |
+| `rating` | `{ "title": string, "score", "pitch", "sung": 0 to 100 }`, when a song ends |
 | `sample` | `true` or `false`: show the built-in sample song |
 
 Interface to app, as Tauri commands:
 
 | Command | Arguments | Does |
 | --- | --- | --- |
-| `snapshot` | none | Returns `{ song, lyrics, overlay, sample }`. Call once after listening to events. |
+| `snapshot` | none | Returns `{ song, lyrics, overlay, singing, sample }`. Call once after listening to events. |
 | `start_drag` | none | Moves the window with the pointer |
 | `toggle_resizing` | none | Turns edge resizing on or off |
 | `next_corner` | none | Moves the handle to the next corner, clockwise |
@@ -82,6 +85,19 @@ The `Vocal removal` workflow plays a test song on a Mac and measures how much vo
 `src-tauri/src/mac_space.rs` gives the window a space of its own and takes it off the desktops, so it does not blink when the user
 swipes between them. Keep both steps, and the level of 99, when changing the window: `scripts/ci/swipe.swift` films a switch and
 fails if Lytra is missing from any frame. This uses private macOS functions, like the transparent window.
+
+**Score my singing.** Mac only, and turns on vocal removal, because the voice that is removed is the melody to follow. macOS asks for
+the microphone. Start the app with `--score` to turn it on at once.
+
+- `vocals/Scoring.swift` sends the app the removed voice, what is played instead, and what the microphone hears, on one timeline of
+  what is *heard*, so the delay does not matter. It avoids Bluetooth microphones, which make macOS play in telephone quality.
+- `crates/score` takes the played sound out of the microphone's (WebRTC's echo canceller, from `sonora`), finds both pitches
+  (SwiftF0; `model/export.py` made the model file) and compares them note by note. Any octave is right, and being up to half a
+  second late throughout costs nothing. Half a semitone off gets full points, one and a half none.
+- Sound stays in memory: nothing is stored or sent anywhere.
+- It has been tuned with altered recordings of singers, not yet with people.
+
+`cargo run --release -p lytra-score --example score` scores recordings.
 
 ## Known limits
 

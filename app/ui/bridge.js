@@ -3,7 +3,7 @@
 import { sampleSong, sampleLines } from './sample.js';
 
 /**
- * `onEvent(name, payload)` receives 'song', 'lyrics' and 'overlay'.
+ * `onEvent(name, payload)` receives 'song', 'lyrics', 'overlay', 'singing' and 'rating'.
  * Returns `invoke(command, args)`.
  */
 export async function connect(onEvent) {
@@ -22,7 +22,7 @@ export async function connect(onEvent) {
 
   const receive = (name, payload) => {
     real[name] = payload;
-    if (!sample || name === 'overlay') onEvent(name, payload);
+    if (!sample || !['song', 'lyrics'].includes(name)) onEvent(name, payload);
   };
 
   const setSample = (on) => {
@@ -48,14 +48,14 @@ export async function connect(onEvent) {
   };
 
   await Promise.all([
-    ...['song', 'lyrics', 'overlay'].map((name) =>
+    ...['song', 'lyrics', 'overlay', 'singing', 'rating'].map((name) =>
       tauri.event.listen(name, (event) => receive(name, event.payload))),
     tauri.event.listen('sample', (event) => setSample(event.payload === true)),
   ]);
 
   // Anything that arrived as an event while we asked is newer than the snapshot.
   const snapshot = await invoke('snapshot');
-  for (const name of ['overlay', 'song', 'lyrics']) {
+  for (const name of ['overlay', 'song', 'lyrics', 'singing']) {
     if (snapshot?.[name] && !(name in real)) receive(name, snapshot[name]);
   }
   if (snapshot?.sample) setSample(true);

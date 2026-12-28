@@ -72,6 +72,10 @@ export function startDemo(params, emit) {
   emit('overlay', { ...overlay });
   emit('song', song());
   emit('lyrics', state.lyrics);
+  // ?hint=low&score=72 shows scoring, ?rating=86 the end of a song.
+  const score = params.has('score') ? Number(params.get('score')) : null;
+  if (params.has('hint')) emit('singing', { on: true, score, hint: params.get('hint') || null });
+  if (params.has('rating')) emit('rating', { title: meta.title, score: Number(params.get('rating')), pitch: 91, sung: 94 });
   if (playing && !state.song) setInterval(() => emit('song', song()), 2000);
 
   return async (command) => {

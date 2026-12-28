@@ -51,6 +51,7 @@ function fitSong() {
     range.selectNodeContents(node);
     for (const row of range.getClientRects()) widest = Math.max(widest, row.width);
   }
+  widest = Math.max(widest, $('singing').offsetWidth);
   meta.style.width = `${Math.min(room, Math.ceil(widest))}px`;
 }
 
@@ -124,7 +125,40 @@ function scrollPlain(position) {
   if (text.style.transition) text.offsetHeight, (text.style.transition = '');
 }
 
+const hints = {
+  spotOn: 'Spot on',
+  nice: 'Nice',
+  low: 'A bit low ↓',
+  high: 'A bit high ↑',
+  offTune: 'Off the tune',
+  quiet: '',
+};
+
+function showSinging({ on, score, hint }) {
+  const node = $('singing');
+  node.hidden = !on;
+  node.dataset.hint = hint ?? '';
+  setText(node.firstElementChild, score == null ? '' : `${score}`);
+  setText(node.lastElementChild, hints[hint] || (score == null ? 'Sing along' : ''));
+  fitSong();
+}
+
+const verdicts = [[90, 'Superstar!'], [75, 'Great singing'], [55, 'Nice one'], [35, 'Getting there'], [0, 'Keep practising']];
+let ratingTimer = null;
+
+/** Covers the start of the next song for a moment. */
+function showRating({ title, score, pitch, sung }) {
+  setText($('rating-score'), `${score}`);
+  setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
+  setText($('rating-detail'), `${title}: ${pitch}% in tune, ${sung}% of it sung`);
+  document.body.classList.add('rated');
+  clearTimeout(ratingTimer);
+  ratingTimer = setTimeout(() => document.body.classList.remove('rated'), 8000);
+}
+
 function onEvent(name, payload) {
+  if (name === 'singing') return showSinging(payload);
+  if (name === 'rating') return showRating(payload);
   if (name === 'overlay') {
     document.body.dataset.corner = payload.corner;
     document.body.classList.toggle('resizing', payload.resizing);
@@ -172,6 +206,7 @@ for (const type of ['contextmenu', 'selectstart', 'dragstart']) {
 document.addEventListener('wheel', (event) => event.preventDefault(), { passive: false });
 
 let send = async () => {};
+showSinging({ on: false });
 setupHandle($('handle'), document.querySelectorAll('[data-edge]'), (command, args) => send(command, args));
 render();
 send = await connect(onEvent);

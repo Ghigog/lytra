@@ -8,7 +8,7 @@ use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager};
 
-use crate::{overlay, set_guess_words, set_sample, vocals, Sample};
+use crate::{overlay, set_guess_words, set_sample, singing, vocals, Sample};
 
 /// The credits that the vocal model's licence asks for. Only the Mac app has them,
 /// as only it can download the model.
@@ -52,8 +52,12 @@ pub fn create(app: &App) -> tauri::Result<()> {
         .items(&[&resize, &corner, &recenter])
         .separator();
     if let Some(items) = vocals::menu_items(app)? {
-        menu = menu.items(&[&items.switch, &items.status]).separator();
+        let score = singing::menu_items(app)?;
+        menu = menu
+            .items(&[&items.switch, &items.status, &score.switch, &score.status])
+            .separator();
         app.manage(items);
+        app.manage(score);
     }
     let mut menu = menu.items(&[&guess, &sample]).separator();
     if credits(app.handle()).is_some() {
@@ -68,6 +72,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
             "sample" => set_sample(app, sample.is_checked().unwrap_or(false)),
             "guess" => set_guess_words(app, guess.is_checked().unwrap_or(false)),
             "vocals" => vocals::toggle(app),
+            "score" => singing::toggle(app),
             "resize" => overlay::toggle(app),
             "corner" => overlay::move_handle(app),
             "place" => {

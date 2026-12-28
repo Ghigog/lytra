@@ -1,6 +1,7 @@
 // Lytra's helper for removing vocals. Reports what it does as JSON lines.
 //
 //   lytra-vocals <model.mlpackage>                  other apps' sound, until standard input closes
+//                                                   the lines "score on" and "score off" turn the microphone on and off
 //   lytra-vocals <model.mlpackage> <in> <out.wav>   a file, for testing
 import AVFoundation
 import CoreAudio
@@ -9,10 +10,16 @@ import os
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
-func report(_ values: [String: Any]) {
-    let data = try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
-    print(String(decoding: data, as: UTF8.self))
+private let reports = DispatchQueue(label: "lytra.vocals.reports")
+
+private func line(_ values: [String: Any]) -> String {
+    String(decoding: try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]), as: UTF8.self)
 }
+
+func report(_ values: [String: Any]) { reports.sync { print(line(values)) } }
+
+/// Like `report`, but never keeps the sound waiting for the reader. In the same order.
+func reportLater(_ values: @escaping () -> [String: Any]) { reports.async { print(line(values())) } }
 
 func fail(_ error: Error) -> Never {
     let message = (error as? Failure)?.description ?? error.localizedDescription
@@ -71,13 +78,16 @@ func convert(_ model: VoiceModel, _ source: URL, _ target: URL, _ hop: Int) thro
     try AVAudioFile(forWriting: target, settings: settings).write(from: output)
 }
 
+let scoring = Scoring()
 let arguments = CommandLine.arguments
 guard arguments.count == 2 || arguments.count == 4 else { fail(Failure("usage: lytra-vocals <model> [<in> <out>]")) }
 
 if arguments.count == 2 {
     // The app closes our input when it wants us to stop, and so does its death.
     Thread.detachNewThread {
-        while !FileHandle.standardInput.availableData.isEmpty {}
+        while let command = readLine() {
+            DispatchQueue.main.async { scoring.want(command == "score on") }
+        }
         exit(0)
     }
 }
@@ -120,6 +130,7 @@ var starved: [(at: Double, samples: Int)] = []
 var recoveries: [Double] = []
 
 func start(modelTime: Double) {
+    scoring.follow(nil)
     if live?.close() == false { fail(tooSlow) }
     live = nil
     do {
@@ -129,6 +140,7 @@ func start(modelTime: Double) {
         starved = []
         reportedSound = false
         report(["state": "on", "delayMs": Int(next.delay * 1000)])
+        scoring.follow(next)
     } catch {
         fail(error)
     }
@@ -161,6 +173,7 @@ timer.setEventHandler {
         start(modelTime: modelTime)
         return
     }
+    scoring.checkMicrophone()
     if now.hasHeardSound, !reportedSound {
         reportedSound = true
         report(["state": "hearing"])
