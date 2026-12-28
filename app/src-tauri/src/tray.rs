@@ -1,11 +1,24 @@
 //! The menu bar or tray menu. The window has no Dock or taskbar entry, so this
 //! is the only way to quit.
 
+use std::path::PathBuf;
+use std::process::Command;
+
 use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{App, Manager};
+use tauri::{App, AppHandle, Manager};
 
 use crate::{overlay, set_guess_words, set_sample, vocals, Sample};
+
+/// The credits that the vocal model's licence asks for. Only the Mac app has them,
+/// as only it can download the model.
+fn credits(app: &AppHandle) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let path = app.path().resource_dir().ok()?.join("CREDITS.txt");
+    path.is_file().then_some(path)
+}
 
 pub fn create(app: &App) -> tauri::Result<()> {
     let sample_on = app.state::<Sample>().is_on();
@@ -42,11 +55,11 @@ pub fn create(app: &App) -> tauri::Result<()> {
         menu = menu.items(&[&items.switch, &items.status]).separator();
         app.manage(items);
     }
-    let menu = menu
-        .items(&[&guess, &sample])
-        .separator()
-        .item(&quit)
-        .build()?;
+    let mut menu = menu.items(&[&guess, &sample]).separator();
+    if credits(app.handle()).is_some() {
+        menu = menu.text("credits", "Credits and licences");
+    }
+    let menu = menu.item(&quit).build()?;
 
     let mut tray = TrayIconBuilder::with_id("lytra")
         .tooltip("Lytra")
@@ -60,6 +73,12 @@ pub fn create(app: &App) -> tauri::Result<()> {
             "place" => {
                 if let Some(window) = app.get_webview_window("main") {
                     overlay::place(&window);
+                }
+            }
+            "credits" => {
+                if let Some(path) = credits(app) {
+                    // In the text editor, whatever opens .txt files otherwise.
+                    let _ = Command::new("/usr/bin/open").arg("-t").arg(path).status();
                 }
             }
             "quit" => app.exit(0),

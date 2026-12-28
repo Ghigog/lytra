@@ -71,7 +71,8 @@ macOS asks for permission to record system audio. Start the app with `--remove-v
 - What you hear is late by the time it takes to collect and process a piece of sound. The helper times the model at the start and
   picks the shortest pieces the Mac can keep up with. `core/src/delay.rs` holds song events back equally, so lyrics stay in time.
 - The model is downloaded once, 233 MB, to `~/Library/Application Support/com.ghigog.lytra.next/models`. Demucs' code is MIT-licensed,
-  but its author says the licence of the trained weights is unclear.
+  but its author says the licence of the trained weights is unclear. The menu's "Credits and licences" opens `src-tauri/CREDITS.txt`,
+  which holds the attribution they ask for. Keep it.
 - It affects all sound on the Mac, including calls and alerts.
 
 The `Vocal removal` workflow plays a test song on a Mac and measures how much voice and music is left.

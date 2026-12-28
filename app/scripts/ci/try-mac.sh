@@ -15,6 +15,8 @@ swiftc -O scripts/ci/backdrop.swift -o "$out/backdrop"
 swiftc -O scripts/ci/swipe.swift -o "$out/swipe"
 swiftc -O scripts/ci/publish.swift -o "$out/publish"
 
+check "credits the vocal model" grep -q "Hybrid Transformer Demucs by Meta" "$app/Resources/CREDITS.txt"
+
 echo "== Song detection"
 "$out/publish" & publisher=$!
 sleep 3

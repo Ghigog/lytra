@@ -1,7 +1,7 @@
 {
   "bundle": {
     "macOS": {
-      "files": { "Resources/mac": "resources/mac" },
+      "files": { "Resources/mac": "resources/mac", "Resources/CREDITS.txt": "CREDITS.txt" },
       "entitlements": "Entitlements.plist"
     }
   }
