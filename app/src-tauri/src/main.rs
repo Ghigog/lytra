@@ -13,7 +13,7 @@ use lytra_core::session::Session;
 use lytra_core::{LyricsState, SourceEvent};
 use lytra_song_source::{SourceConfig, SourceHandle};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
 
 use overlay::{Overlay, OverlayState};
 
@@ -116,10 +116,12 @@ fn main() {
     #[cfg(target_os = "macos")]
     let app = app.plugin(tauri_nspanel::init());
     app.setup(|app| {
-        let window = app.get_webview_window("main").expect("the lyrics window");
+        // First, because the page asks for the current song as soon as it loads.
+        start_playback(app.handle());
+        let config = &app.config().app.windows[0];
+        let window = WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
         platform::prepare(app, &window)?;
         tray::create(app)?;
-        start_playback(app.handle());
         overlay::place(&window);
         platform::show(&window)?;
         // Again, because Linux window managers place a new window themselves.
