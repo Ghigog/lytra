@@ -55,6 +55,12 @@ app with `--sample` plays a built-in, invented song with word-by-word timing. Th
 The `Lytra app` workflow builds the app on Mac and Windows, opens it and checks that it is transparent, stays on top (on a Mac
 also over a full-screen app), lets clicks through, moves, resizes and sees a playing song. The scripts are in `scripts/ci`.
 
+## Staying still between Mac desktops
+
+`src-tauri/src/mac_space.rs` gives the window a space of its own and takes it off the desktops, so it does not blink when the user
+swipes between them. Keep both steps, and the level of 99, when changing the window: `scripts/ci/swipe.swift` films a switch and
+fails if Lytra is missing from any frame. This uses private macOS functions, like the transparent window.
+
 ## Known limits
 
 - The Mac app is not signed with an Apple developer account, so macOS warns about downloaded copies.
