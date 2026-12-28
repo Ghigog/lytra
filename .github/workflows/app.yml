@@ -80,6 +80,9 @@ jobs:
         with: { path: /tmp/out/Lytra-mac.dmg, archive: false }
       - name: Try the built app
         run: scripts/ci/try-mac.sh /tmp/try
+      - name: Try removing vocals in the built app
+        if: success() || failure()
+        run: scripts/ci/try-vocals.sh /tmp/try
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: mac-try, path: /tmp/try, if-no-files-found: ignore }

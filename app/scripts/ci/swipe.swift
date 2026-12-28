@@ -106,9 +106,9 @@ while let sample = output.copyNextSampleBuffer() {
     frames += 1
     let behind = colour(outside)
     sides.insert(behind.r > behind.b ? "full screen" : "desktop")
-    // The backgrounds have no green; the glass has plenty everywhere.
+    // The backgrounds have no green; the glass has some everywhere.
     let greens = spots.map { colour($0).g }
-    if greens.min()! < 130 {
+    if greens.min()! < 50 {
         let time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
         bad.append(String(format: "%.2f s: %@", time, "\(greens)"))
     }

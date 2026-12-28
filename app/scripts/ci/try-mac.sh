@@ -15,8 +15,6 @@ swiftc -O scripts/ci/backdrop.swift -o "$out/backdrop"
 swiftc -O scripts/ci/swipe.swift -o "$out/swipe"
 swiftc -O scripts/ci/publish.swift -o "$out/publish"
 
-check "credits the vocal model" grep -q "Hybrid Transformer Demucs by Meta" "$app/Resources/CREDITS.txt"
-
 echo "== Song detection"
 "$out/publish" & publisher=$!
 sleep 3
@@ -46,18 +44,15 @@ kill -0 $lytra && check "still running" true
 kill -9 $lytra; sleep 3
 if [ -n "$helper" ]; then check "helper ends with the app" bash -c "! kill -0 $helper 2>/dev/null"; fi
 cat "$out/app.log"
-
-echo "== Removing vocals: downloads the model and starts"
-LYTRA_VOCALS_ANY_SPEED=1 "$app/MacOS/lytra" --remove-vocals > "$out/vocals.log" 2>&1 & lytra=$!
-for _ in $(seq 180); do grep -qE '^vocals: (On|Failed)' "$out/vocals.log" && break; sleep 1; done
-grep '^vocals:' "$out/vocals.log" | grep -v Downloading || true
-check "vocal removal turns on" grep -q '^vocals: On' "$out/vocals.log"
-kill -9 $lytra; sleep 2
-check "the vocal remover ends with the app" bash -c "! pgrep -x lytra-vocals"
-for level in off 1 99; do
+export LYTRA_SPACE_LOG=1
+for level in 2147483647 99; do
   echo "== Trial: space level $level"
   LYTRA_SPACE_LEVEL=$level "$app/MacOS/lytra" --sample 2>&1 & trial=$!
-  sleep 5; mkdir -p "$out/$level"; "$out/swipe" $trial "$out/$level" || true
+  sleep 5; mkdir -p "$out/$level"
+  echo "-- fresh"; "$out/swipe" $trial "$out/$level" | grep -v "^  " || true
+  echo "-- again"; "$out/swipe" $trial "$out/$level" | grep -v "^  " || true
+  echo "-- after clicks, resize and drag"; "$out/backdrop" $trial "$out/$level" | grep -v "^ok" || true
+  "$out/swipe" $trial "$out/$level" | grep -v "^  " || true
   kill -9 $trial; sleep 2
 done
 rm -f "$out/swipe" "$out/backdrop" "$out/publish"

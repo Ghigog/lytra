@@ -154,8 +154,26 @@ impl OwnSpace {
                 .map(|space| space.as_u64())
                 .filter(|space| *space != self.space)
                 .collect();
+            if std::env::var_os("LYTRA_SPACE_LOG").is_some() {
+                eprintln!(
+                    "spaces: own {}, on {:?}, left {desktops:?}, now {:?}",
+                    self.space,
+                    on.iter().map(|s| s.as_u64()).collect::<Vec<_>>(),
+                    std::time::SystemTime::now()
+                );
+            }
             if !desktops.is_empty() {
                 remove(connection, &window, &ids(&desktops));
+                if std::env::var_os("LYTRA_SPACE_LOG").is_some() {
+                    if let Some(on) =
+                        Retained::from_raw(copy_spaces(connection, ALL_SPACES, &window))
+                    {
+                        eprintln!(
+                            "spaces: after {:?}",
+                            on.iter().map(|s| s.as_u64()).collect::<Vec<_>>()
+                        );
+                    }
+                }
             }
         }
     }

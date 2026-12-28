@@ -1,13 +1,15 @@
 /* Clear liquid glass after the logo: pale water, blue, aqua and violet light.
-   The window is transparent and cannot blur the desktop, so the glass is dense
-   enough by itself for dark ink to read over white paper and over black. */
+   What is behind shows through, and the window cannot blur it. So the text
+   carries its own light around it, to read over busy pages and over black. */
 
 :root {
   --ink: #0a2444;
   --ink-soft: #223a5c;
   --unsung: #3d587c;
   --sung: #1a0f8f;
-  --halo: 0 1px 0 rgb(255 255 255 / .75), 0 0 8px rgb(255 255 255 / .55);
+  /* Repeated on purpose: one soft shadow is too thin to cover text behind it. */
+  --halo: 0 0 2px #fff, 0 0 4px #fff, 0 0 4px #fff, 0 0 7px #fff, 0 0 7px #fff, 0 0 12px rgb(255 255 255 / .9);
+  --glow: 12px; /* room for the halo wherever text is clipped */
   --lyric: clamp(16px, min(14.5vh, 4.3vw), 46px);
   font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display",
     "Helvetica Neue", "Noto Sans", sans-serif;
@@ -33,17 +35,17 @@ html, body {
   position: fixed;
   inset: 4px 4px 6px;
   display: grid;
-  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  grid-template-columns: fit-content(30%) minmax(0, 1fr); /* the song takes only the room its text needs */
   column-gap: clamp(18px, 2.4vw, 32px);
   padding: 8px clamp(20px, 3.4vw, 40px) 8px clamp(28px, 3.4vw, 40px);
   border-radius: clamp(20px, 14vh, 36px);
   isolation: isolate;
   overflow: hidden;
   background:
-    radial-gradient(60% 90% at 4% 108%, rgb(72 214 224 / .50), transparent 70%),
-    radial-gradient(50% 80% at 96% 112%, rgb(150 120 255 / .40), transparent 70%),
-    radial-gradient(45% 70% at 78% -20%, rgb(80 170 255 / .34), transparent 70%),
-    linear-gradient(172deg, rgb(249 254 255 / .94), rgb(229 245 254 / .87) 52%, rgb(216 238 253 / .90));
+    radial-gradient(60% 90% at 4% 108%, rgb(72 214 224 / .34), transparent 70%),
+    radial-gradient(50% 80% at 96% 112%, rgb(150 120 255 / .28), transparent 70%),
+    radial-gradient(45% 70% at 78% -20%, rgb(80 170 255 / .20), transparent 70%),
+    linear-gradient(172deg, rgb(249 254 255 / .34), rgb(229 245 254 / .40) 52%, rgb(216 238 253 / .42));
   box-shadow: 0 2px 5px rgb(4 22 48 / .34), 0 0 1px rgb(4 22 48 / .5);
 }
 
@@ -73,7 +75,7 @@ html, body {
   top: 3px;
   height: 44%;
   border-radius: clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 50% 50% / clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 36% 36%;
-  background: linear-gradient(rgb(255 255 255 / .92), rgb(255 255 255 / .06));
+  background: linear-gradient(rgb(255 255 255 / .42), rgb(255 255 255 / .04));
 }
 
 /* ---- song ---- */
@@ -92,8 +94,8 @@ html, body {
   filter: saturate(1.6) contrast(1.15) drop-shadow(0 1px 1px rgb(10 50 100 / .5));
 }
 
-#meta { min-width: 0; flex: 1; text-shadow: var(--halo); }
-#title, #artist { text-align: left; } /* right-to-left names stay beside the mark */
+#meta { min-width: 0; flex: 0 1 auto; text-shadow: var(--halo); }
+#title, #artist { text-align: left; padding: 0 var(--glow); margin: 0 calc(-1 * var(--glow)); } /* right-to-left names stay beside the mark */
 
 #title {
   font-size: clamp(12.5px, min(10vh, 2.5vw), 30px);
@@ -108,7 +110,9 @@ html, body {
 }
 
 #artist {
+  padding-bottom: 5px;
   margin-top: 2px;
+  margin-bottom: -5px;
   font-size: clamp(11px, min(7.6vh, 1.8vw), 21px);
   color: var(--ink-soft);
   font-weight: 500;
@@ -119,7 +123,7 @@ html, body {
 
 /* In narrow windows the words matter more than the mark. */
 @media (max-width: 560px) {
-  #glass { grid-template-columns: minmax(0, 31%) minmax(0, 1fr); }
+  #glass { grid-template-columns: fit-content(31%) minmax(0, 1fr); }
   #song { flex-direction: column; align-items: flex-start; justify-content: center; }
   #logo { width: 32px; margin-bottom: -2px; }
   #meta { flex: none; max-width: 100%; }
@@ -147,13 +151,13 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
 
 /* ---- synced lines ---- */
 
-#lines { overflow: hidden; font-size: var(--lyric); }
+#stage > #lines { inset: 0 calc(-1 * var(--glow)); overflow: hidden; font-size: var(--lyric); }
 
 .line {
   position: absolute;
   top: 0;
-  left: 0;
-  width: 147%; /* 1 / 0.68: after scaling, the small lines use the whole column */
+  left: var(--glow);
+  width: calc((100% - 2 * var(--glow)) * 1.47); /* 1 / 0.68: after scaling, the small lines use the whole column */
   font-size: var(--lyric);
   font-weight: 700;
   line-height: 1.24;
@@ -165,9 +169,9 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
   transform-origin: 0 0;
   transition: transform .42s cubic-bezier(.22, .8, .25, 1), opacity .42s ease;
 }
-.line[dir="rtl"] { left: auto; right: 0; transform-origin: 100% 0; letter-spacing: 0; line-height: 1.4; }
+.line[dir="rtl"] { left: auto; right: var(--glow); transform-origin: 100% 0; letter-spacing: 0; line-height: 1.4; }
 .jump .line { transition: none; }
-.line.current { width: 100%; color: var(--ink); }
+.line.current { width: calc(100% - 2 * var(--glow)); color: var(--ink); }
 
 /* word fill: a bright copy in a clipped window that slides in while the copy
    slides back, so the letters stay still and only the edge moves */
@@ -213,6 +217,7 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
 
 /* ---- messages ---- */
 
+#stage > :is(#notice, #help, #plain) { inset: 0 calc(-1 * var(--glow)); padding: 0 var(--glow); }
 #notice, #help { text-shadow: var(--halo); overflow: hidden; overflow-wrap: anywhere; }
 #notice-head { font-size: calc(var(--lyric) * .8); font-weight: 700; line-height: 1.25; }
 #notice-detail {

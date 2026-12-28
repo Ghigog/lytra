@@ -40,6 +40,20 @@ const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
 
+/** A wrapped title still takes its full width in CSS, so narrow it to its longest row. */
+function fitSong() {
+  const meta = $('meta');
+  meta.style.width = '';
+  const room = meta.getBoundingClientRect().width;
+  const range = document.createRange();
+  let widest = 0;
+  for (const node of [$('title'), $('artist')]) {
+    range.selectNodeContents(node);
+    for (const row of range.getClientRects()) widest = Math.max(widest, row.width);
+  }
+  meta.style.width = `${Math.min(room, Math.ceil(widest))}px`;
+}
+
 function render(retime = false, moved = retime) {
   const next = modeOf();
   const fresh = next !== mode;
@@ -47,8 +61,10 @@ function render(retime = false, moved = retime) {
   document.body.dataset.state = mode;
 
   const playingSong = song.kind === 'nowPlaying';
+  const named = $('title').textContent + '\n' + $('artist').textContent;
   setText($('title'), playingSong ? song.title : 'Lytra');
   setText($('artist'), playingSong ? song.artist : mode === 'idle' ? 'Play a song to start' : '');
+  if (named !== $('title').textContent + '\n' + $('artist').textContent) fitSong();
   $('title').title = playingSong ? song.title : '';
 
   if (notices[mode]) {
@@ -130,17 +146,24 @@ function onEvent(name, payload) {
   }
 }
 
-// A new window size changes wrapping, so lay the lyrics out again.
+// A new window or title width changes wrapping, so lay the lyrics out again.
 let size = '';
-new ResizeObserver(() => {
-  const next = `${innerWidth}x${innerHeight}`;
+let windowSize = '';
+const resized = new ResizeObserver(() => {
+  if (windowSize !== `${innerWidth}x${innerHeight}`) {
+    windowSize = `${innerWidth}x${innerHeight}`;
+    fitSong();
+  }
+  const next = `${windowSize} ${$('stage').clientWidth}`;
   if (next === size) return;
   const first = !size;
   size = next;
   if (first) return;
   if (mode === 'synced') view.reset();
   tick(true, true);
-}).observe(document.documentElement);
+});
+resized.observe(document.documentElement);
+resized.observe($('stage'));
 
 document.addEventListener('visibilitychange', () => !document.hidden && tick(true, true));
 for (const type of ['contextmenu', 'selectstart', 'dragstart']) {
