@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod geometry;
+#[cfg(target_os = "macos")]
+mod mac_space;
 mod overlay;
 mod platform;
 mod tray;
@@ -126,6 +128,7 @@ fn main() {
         platform::show(&window)?;
         // Again, because Linux window managers place a new window themselves.
         overlay::place(&window);
+        platform::settle(&window);
         overlay::watch_cursor(app.handle().clone());
         Ok(())
     })

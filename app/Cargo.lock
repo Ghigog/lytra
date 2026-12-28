@@ -1844,9 +1844,13 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lytra"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "block2",
+ "libc",
  "lytra-core",
  "lytra-song-source",
+ "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",
