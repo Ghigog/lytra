@@ -30,9 +30,10 @@ let seconds = Double(CommandLine.arguments[2])!
 let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100, channels: 2, interleaved: true)!
 let engine = AVAudioEngine()
 let from = engine.inputNode.outputFormat(forBus: 0)
-let file = try! AVAudioFile(forWriting: URL(fileURLWithPath: CommandLine.arguments[3]), settings: format.settings,
+var file: AVAudioFile? = try! AVAudioFile(forWriting: URL(fileURLWithPath: CommandLine.arguments[3]), settings: format.settings,
                             commonFormat: .pcmFormatInt16, interleaved: true)
 let converter = AVAudioConverter(from: from, to: format)!
+var loudest = 0, buffers = 0
 engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: from) { buffer, _ in
     let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384)!
     var given = false
@@ -41,9 +42,15 @@ engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: from) { buffer, 
         defer { given = true }
         return given ? nil : buffer
     }
-    try! file.write(from: out)
+    for sample in 0..<Int(out.frameLength) * 2 { loudest = max(loudest, abs(Int(out.int16ChannelData![0][sample]))) }
+    buffers += 1
+    try! file!.write(from: out)
 }
 try! engine.start()
 print("recording from \(from)")
 Thread.sleep(forTimeInterval: seconds)
+engine.inputNode.removeTap(onBus: 0)
 engine.stop()
+Thread.sleep(forTimeInterval: 0.5)
+file = nil // completes the file
+print("recorded \(buffers) buffers, loudest \(loudest)")

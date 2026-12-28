@@ -210,8 +210,11 @@ final class Live {
                     var piece: Stereo = ([], [])
                     piece.left.reserveCapacity(count)
                     piece.right.reserveCapacity(count)
-                    captured.read(from: next, count) { _, l, r in piece.left.append(l); piece.right.append(r) }
-                    next += count
+                    for _ in stride(from: 0, to: count, by: 512) {
+                        let part = min(512, count - piece.left.count)
+                        captured.read(from: next, part) { _, l, r in piece.left.append(l); piece.right.append(r) }
+                        next += part
+                    }
                     let converted = try toModel.convert(piece)
                     waiting.left += converted.left
                     waiting.right += converted.right
@@ -222,7 +225,10 @@ final class Live {
                         }
                         waiting.left.removeFirst(hop)
                         waiting.right.removeFirst(hop)
-                        cleaned.write(out.left.count) { (out.left[$0], out.right[$0]) }
+                        // In small pieces, so that playback never waits long for the lock.
+                        for at in stride(from: 0, to: out.left.count, by: 512) {
+                            cleaned.write(min(512, out.left.count - at)) { (out.left[at + $0], out.right[at + $0]) }
+                        }
                     }
                 }
             } catch {
