@@ -1,6 +1,7 @@
 // Takes the sound every other app plays, silences the original, and plays it
 // again without the voice. Works through a Core Audio process tap (macOS 14.2).
 import AVFoundation
+import AudioToolbox
 import CoreAudio
 import os
 
@@ -196,7 +197,7 @@ final class Live {
         // from before the start by the lookahead.
         let early = Int(Double(Remover.lookahead + Remover.fade) / VoiceModel.sampleRate * rate)
         let behind = Int(delay * rate) - early
-        let sound = heard, missed = missed
+        let sound = heard, gaps = missed
 
         let thread = Thread { [stopping, done] in
             defer { done.signal() }
@@ -252,7 +253,7 @@ final class Live {
             let second = channels == 1 && outputs.count > 1 ? outputs[1].mData?.assumingMemoryBound(to: Float.self) : nil
             let start = played - behind
             let late = start + frames - max(cleaned.written, start)
-            if start >= 0, late > 0 { missed.withLock { $0 += late } }
+            if start >= 0, late > 0 { gaps.withLock { $0 += late } }
             cleaned.read(from: start, min(frames, Int(first.mDataByteSize) / (4 * channels))) { i, l, r in
                 to[i * channels] = l
                 if channels > 1 { to[i * channels + 1] = r } else { second?[i] = r }

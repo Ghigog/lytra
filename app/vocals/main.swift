@@ -80,23 +80,28 @@ if arguments.count == 2 {
     }
 }
 
-report(["state": "preparing"])
-let model: VoiceModel
-let modelTime: Double
-let step: Int
-do {
-    model = try VoiceModel(package: URL(fileURLWithPath: arguments[1]))
-    modelTime = try measure(model)
-    report(["state": "measured", "modelMs": Int(modelTime * 1000)])
-    step = try hop(for: modelTime)
-    if arguments.count == 4 {
-        let start = Date()
-        try convert(model, URL(fileURLWithPath: arguments[2]), URL(fileURLWithPath: arguments[3]), step)
-        report(["state": "converted", "ms": Int(Date().timeIntervalSince(start) * 1000)])
-        exit(0)
+func prepare() -> (VoiceModel, Double, Int) {
+    report(["state": "preparing"])
+    do {
+        let model = try VoiceModel(package: URL(fileURLWithPath: arguments[1]))
+        let time = try measure(model)
+        report(["state": "measured", "modelMs": Int(time * 1000)])
+        return (model, time, try hop(for: time))
+    } catch {
+        fail(error)
     }
-} catch {
-    fail(error)
+}
+
+let (model, modelTime, step) = prepare()
+if arguments.count == 4 {
+    let start = Date()
+    do {
+        try convert(model, URL(fileURLWithPath: arguments[2]), URL(fileURLWithPath: arguments[3]), step)
+    } catch {
+        fail(error)
+    }
+    report(["state": "converted", "ms": Int(Date().timeIntervalSince(start) * 1000)])
+    exit(0)
 }
 
 var live: Live?
@@ -105,7 +110,7 @@ func restart() {
     live?.close()
     live = nil
     do {
-        let next = try Live(model: model, hop: step, modelTime: modelTime, failed: fail)
+        let next = try Live(model: model, hop: step, modelTime: modelTime, failed: { fail($0) })
         live = next
         lastMissed = 0
         report(["state": "on", "delayMs": Int(next.delay * 1000)])
