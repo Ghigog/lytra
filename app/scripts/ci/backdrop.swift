@@ -70,6 +70,21 @@ func screenshot(_ name: String) {
     task.waitUntilExit()
 }
 
+/// The colour at a point of a saved screenshot, as red, green and blue from 0 to 1.
+func colour(_ name: String, _ point: CGPoint) -> [CGFloat]? {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(folder)/\(name).png")),
+          let image = NSBitmapImageRep(data: data) else { return nil }
+    let scale = CGFloat(image.pixelsWide) / NSScreen.main!.frame.width
+    guard let found = image.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB)
+    else { return nil }
+    return [found.redComponent, found.greenComponent, found.blueComponent]
+}
+
+func alike(_ a: [CGFloat]?, _ b: [CGFloat]?) -> Bool {
+    guard let a, let b else { return false }
+    return zip(a, b).allSatisfy { abs($0 - $1) < 0.06 }
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 700, height: 500),
@@ -92,6 +107,12 @@ guard let frame = lytraFrame() else {
 }
 report("Lytra is on screen over a full-screen app", true)
 print("Lytra at \(frame)")
+// The glass is rounded, so the very corner of the window shows what is behind.
+let corner = colour("fullscreen", CGPoint(x: frame.maxX - 2, y: frame.maxY - 2))
+let beside = colour("fullscreen", CGPoint(x: frame.maxX + 3, y: frame.maxY + 3))
+let glass = colour("fullscreen", CGPoint(x: frame.midX, y: frame.minY + 12))
+print("corner \(corner ?? []), beside \(beside ?? []), glass \(glass ?? [])")
+report("the window is transparent around the glass", alike(corner, beside) && !alike(glass, beside))
 
 click(CGPoint(x: frame.midX, y: frame.minY - 60))
 let working = clicks == 1
