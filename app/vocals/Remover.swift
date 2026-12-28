@@ -107,7 +107,8 @@ final class Remover {
                     let share = Float(i) / Float(Self.fade)
                     v = v * share + tail[i] * (1 - share)
                 }
-                out[i] = max(-1, min(1, mix[at] - v))
+                // Rather some voice than no sound, should the model give nonsense.
+                out[i] = max(-1, min(1, mix[at] - (v.isFinite ? v : 0)))
             }
             tail = Array(voice[end..<(end + Self.fade)])
             return out

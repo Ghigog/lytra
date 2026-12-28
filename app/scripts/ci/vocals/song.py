@@ -66,7 +66,21 @@ def levels(folder, path):
     return db(r[only_voice], v[only_voice]), db(r[only_music], m[only_music]), delay / RATE
 
 
+def steady(path, allowed):
+    """Fails if the recording is silent for longer than `allowed` seconds at a time."""
+    recording = read(path)
+    loud = [np.sqrt((recording[at : at + RATE // 2] ** 2).mean()) > 0.002 for at in range(0, len(recording) - RATE // 2, RATE // 2)]
+    print("".join("#" if x else "." for x in loud), "(half seconds, # is sound)")
+    longest = max(map(len, "".join("#" if x else "." for x in loud).split("#"))) / 2
+    print(f"{len(recording) / RATE:.0f} s recorded, longest silence {longest} s")
+    if longest > allowed or not loud[-1] and not any(loud[-8:]):
+        sys.exit("FAIL: the sound stayed away")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "steady":
+        steady(sys.argv[2], 16)
+        sys.exit()
     folder = sys.argv[2]
     if sys.argv[1] == "make":
         make(folder)

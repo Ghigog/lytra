@@ -24,6 +24,8 @@ for selector in [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwareProper
     var where_ = address(selector)
     print("set default:", AudioObjectSetPropertyData(system, &where_, 0, nil, 4, &device))
 }
+var where_ = address(kAudioDevicePropertyNominalSampleRate), rate = 48_000.0
+print("48 kHz:", AudioObjectSetPropertyData(device, &where_, 0, nil, 8, &rate))
 guard CommandLine.arguments.count > 3 else { exit(0) }
 
 let seconds = Double(CommandLine.arguments[2])!

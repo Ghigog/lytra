@@ -123,10 +123,23 @@ private func ownProcess() throws -> AudioObjectID {
     return object
 }
 
+func sampleRate(of device: AudioObjectID) throws -> Double {
+    var rate = 0.0
+    var size = UInt32(MemoryLayout<Double>.size)
+    var where_ = address(kAudioDevicePropertyNominalSampleRate)
+    try check(AudioObjectGetPropertyData(device, &where_, 0, nil, &size, &rate), "Reading the sample rate")
+    return rate
+}
+
+/// Seconds on a clock that stands still while the Mac sleeps.
+func uptime() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
 final class Live {
     /// Seconds between a sound being played by the app and being heard.
     let delay: Double
     let device: AudioObjectID
+    /// Of the output. Everything must start again if it changes.
+    private(set) var rate = 0.0
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var io: AudioDeviceIOProcID?
@@ -135,11 +148,17 @@ final class Live {
     private let done = DispatchSemaphore(value: 0)
     private let heard = OSAllocatedUnfairLock(initialState: false)
     private let missed = OSAllocatedUnfairLock(initialState: 0)
+    private let lastPlayed = OSAllocatedUnfairLock(initialState: uptime())
+    private let slowest = OSAllocatedUnfairLock(initialState: 0.0)
 
     /// Whether anything but silence has arrived. Without permission macOS sends only zeros.
     var hasHeardSound: Bool { heard.withLock { $0 } }
     /// Samples that were not ready in time.
     var missedSamples: Int { missed.withLock { $0 } }
+    /// Seconds since the output last asked for sound. It asks all the time, also in silence.
+    var sinceLastPlayed: Double { uptime() - lastPlayed.withLock { $0 } }
+    /// The longest that a recent hop took the model, in seconds.
+    var slowestHop: Double { slowest.withLock { $0 } }
 
     init(model: VoiceModel, hop: Int, modelTime: Double, failed: @escaping (Error) -> Void) throws {
         device = try defaultOutput()
@@ -185,10 +204,7 @@ final class Live {
         ]
         try check(AudioHardwareCreateAggregateDevice(settings as CFDictionary, &aggregate), "Preparing the sound output")
 
-        var rate = 0.0
-        size = UInt32(MemoryLayout<Double>.size)
-        where_ = address(kAudioDevicePropertyNominalSampleRate)
-        try check(AudioObjectGetPropertyData(aggregate, &where_, 0, nil, &size, &rate), "Reading the sample rate")
+        rate = try sampleRate(of: aggregate)
 
         let captured = Ring(size: Int(rate * 40)), cleaned = Ring(size: Int(rate * 40))
         let toModel = try Resampler(from: rate, to: VoiceModel.sampleRate)
@@ -197,7 +213,8 @@ final class Live {
         // from before the start by the lookahead.
         let early = Int(Double(Remover.lookahead + Remover.fade) / VoiceModel.sampleRate * rate)
         let behind = Int(delay * rate) - early
-        let sound = heard, gaps = missed
+        let sound = heard, gaps = missed, latest = lastPlayed, longest = slowest
+        let second = Int(rate)
 
         let thread = Thread { [stopping, done] in
             defer { done.signal() }
@@ -205,7 +222,7 @@ final class Live {
             var waiting: Stereo = ([], [])
             do {
                 while !stopping.withLock({ $0 }) {
-                    let count = min(captured.written - next, Int(rate))
+                    let count = min(captured.written - next, second)
                     if count < 256 { Thread.sleep(forTimeInterval: 0.005); continue }
                     var piece: Stereo = ([], [])
                     piece.left.reserveCapacity(count)
@@ -220,9 +237,14 @@ final class Live {
                     waiting.right += converted.right
                     while waiting.left.count >= remover.hop {
                         let hop = remover.hop
+                        let began = uptime()
+                        Stall.ifAsked()
                         let out = try autoreleasepool {
                             try toOutput.convert(remover.process((Array(waiting.left[..<hop]), Array(waiting.right[..<hop]))))
                         }
+                        let took = uptime() - began
+                        // Falls slowly, so that one slow hop is remembered for a while.
+                        longest.withLock { $0 = max(took, $0 * 0.9) }
                         waiting.left.removeFirst(hop)
                         waiting.right.removeFirst(hop)
                         // In small pieces, so that playback never waits long for the lock.
@@ -242,6 +264,7 @@ final class Live {
         try check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, queue) { _, input, _, output, _ in
             let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             let outputs = UnsafeMutableAudioBufferListPointer(output)
+            latest.withLock { $0 = uptime() }
             // The output device's own inputs, if any, come before the tap.
             guard let tapped = inputs.last, let from = tapped.mData?.assumingMemoryBound(to: Float.self) else { return }
             let frames = Int(tapped.mDataByteSize) / 8
@@ -256,13 +279,13 @@ final class Live {
             for buffer in outputs { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
             guard let first = outputs.first, let to = first.mData?.assumingMemoryBound(to: Float.self) else { return }
             let channels = Int(first.mNumberChannels)
-            let second = channels == 1 && outputs.count > 1 ? outputs[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            let other = channels == 1 && outputs.count > 1 ? outputs[1].mData?.assumingMemoryBound(to: Float.self) : nil
             let start = played - behind
             let late = start + frames - max(cleaned.written, start)
             if start >= 0, late > 0 { gaps.withLock { $0 += late } }
             cleaned.read(from: start, min(frames, Int(first.mDataByteSize) / (4 * channels))) { i, l, r in
                 to[i * channels] = l
-                if channels > 1 { to[i * channels + 1] = r } else { second?[i] = r }
+                if channels > 1 { to[i * channels + 1] = r } else { other?[i] = r }
             }
             played += frames
         }, "Preparing playback")
@@ -273,20 +296,35 @@ final class Live {
 
     private var started = false
 
-    func close() {
+    /// Gives the original sound back, then waits for the last hop. False if that
+    /// does not end, which means that the model hangs.
+    @discardableResult
+    func close() -> Bool {
         if let io {
             AudioDeviceStop(aggregate, io)
             AudioDeviceDestroyIOProcID(aggregate, io)
         }
         io = nil
-        if started {
-            stopping.withLock { $0 = true }
-            done.wait()
-            started = false
-        }
         if aggregate != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregate) }
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
         aggregate = AudioObjectID(kAudioObjectUnknown)
         tap = AudioObjectID(kAudioObjectUnknown)
+        guard started else { return true }
+        started = false
+        stopping.withLock { $0 = true }
+        return done.wait(timeout: .now() + 8) == .success
+    }
+}
+
+/// For testing: LYTRA_VOCALS_STALL=20:4 holds the model up once, for 4 seconds, 20 seconds after the start.
+enum Stall {
+    private static let plan = ProcessInfo.processInfo.environment["LYTRA_VOCALS_STALL"]?.split(separator: ":").compactMap { Double($0) }
+    private static let start = uptime()
+    nonisolated(unsafe) private static var over = false
+
+    static func ifAsked() {
+        guard let plan, plan.count == 2, !over, uptime() - start > plan[0] else { return }
+        over = true
+        Thread.sleep(forTimeInterval: plan[1])
     }
 }

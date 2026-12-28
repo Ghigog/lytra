@@ -5,6 +5,7 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import os
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -105,39 +106,76 @@ if arguments.count == 4 {
     exit(0)
 }
 
+// Without this macOS may slow a program down that has no window.
+let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Playing sound")
+
+// The original sound is silenced for as long as this program listens, so the
+// rule is: when the processed sound does not come, stop listening. Try again a
+// few times with more room, then give up and leave the original playing.
+let tooSlow = Failure("This Mac could not keep up, so the original sound is back.")
 var live: Live?
 var lastMissed = 0
-func restart() {
-    live?.close()
+var reportedSound = false
+var starved: [(at: Double, samples: Int)] = []
+var recoveries: [Double] = []
+
+func start(modelTime: Double) {
+    if live?.close() == false { fail(tooSlow) }
     live = nil
     do {
-        let next = try Live(model: model, hop: step, modelTime: modelTime, failed: { fail($0) })
+        let next = try Live(model: model, hop: try hop(for: modelTime), modelTime: modelTime, failed: { fail($0) })
         live = next
         lastMissed = 0
+        starved = []
+        reportedSound = false
         report(["state": "on", "delayMs": Int(next.delay * 1000)])
     } catch {
         fail(error)
     }
 }
-restart()
+start(modelTime: modelTime)
 
-// Follow the person to another output, such as headphones.
+func recover(_ why: String, _ live: Live) {
+    let now = uptime()
+    recoveries = recoveries.filter { now - $0 < 300 } + [now]
+    report(["state": "recovering", "why": why, "slowestMs": Int(live.slowestHop * 1000)])
+    if recoveries.count > 3 { fail(tooSlow) }
+    // A single long pause says little about the speed from here on.
+    start(modelTime: min(max(modelTime, live.slowestHop), modelTime * 1.5))
+}
+
+// Ends the program, and with it the silence, if the checks below hang.
+let checked = OSAllocatedUnfairLock(initialState: uptime())
+Thread.detachNewThread {
+    while uptime() - checked.withLock({ $0 }) < 15 { Thread.sleep(forTimeInterval: 1) }
+    fail(tooSlow)
+}
+
 let timer = DispatchSource.makeTimerSource(queue: .main)
-var reportedSound = false
-timer.schedule(deadline: .now() + 1, repeating: 1)
+timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
 timer.setEventHandler {
-    if let device = try? defaultOutput(), device != live?.device {
-        reportedSound = false
-        restart()
+    checked.withLock { $0 = uptime() }
+    guard let now = live else { return }
+    // Follow the person to another output, such as headphones.
+    if let device = try? defaultOutput(), device != now.device || (try? sampleRate(of: device)) ?? now.rate != now.rate {
+        start(modelTime: modelTime)
+        return
     }
-    guard let live else { return }
-    if live.hasHeardSound, !reportedSound {
+    if now.hasHeardSound, !reportedSound {
         reportedSound = true
         report(["state": "hearing"])
     }
-    if live.missedSamples > lastMissed {
-        lastMissed = live.missedSamples
+    let missed = now.missedSamples - lastMissed
+    if missed > 0 {
+        lastMissed = now.missedSamples
         report(["state": "late", "samples": lastMissed])
+        starved.append((uptime(), missed))
+    }
+    starved.removeAll { uptime() - $0.at > 5 }
+    if Double(starved.reduce(0) { $0 + $1.samples }) > now.rate {
+        recover("late", now)
+    } else if now.sinceLastPlayed > 3 {
+        recover("stopped", now)
     }
 }
 timer.resume()

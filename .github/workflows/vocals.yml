@@ -26,6 +26,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: app }
       - run: scripts/build-mac-vocals.sh
+      - name: Check that no sound gets lost over five minutes
+        run: |
+          swiftc -O -swift-version 5 vocals/Remover.swift vocals/Live.swift scripts/ci/vocals/drift/main.swift -o /tmp/drift
+          /tmp/drift
       - uses: actions/cache@v5
         with: { path: /tmp/model, key: "vocals-model-${{ hashFiles('app/crates/vocals/src/model.rs') }}" }
       - name: Download the model the way the app does
@@ -38,3 +42,26 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: vocals, path: /tmp/vocals, if-no-files-found: ignore }
+
+  # Longer than a song, and with the model held up or hanging.
+  steady:
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "six minutes", seconds: 360, stall: "" }
+          - { name: "stalls, then recovers or gives the original back", seconds: 60, stall: "20:7" }
+          - { name: "hangs", seconds: 60, stall: "20:9999" }
+    name: steady (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: app }
+      - run: scripts/build-mac-vocals.sh
+      - uses: actions/cache@v5
+        with: { path: /tmp/model, key: "vocals-model-${{ hashFiles('app/crates/vocals/src/model.rs') }}" }
+      - run: LYTRA_MODEL_DIR=/tmp/model cargo test -q --locked -p lytra-vocals -- --ignored --nocapture
+      - run: scripts/ci/vocals/file.sh /tmp/vocals /tmp/model/*.mlpackage
+      - run: scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage ${{ matrix.seconds }} ${{ matrix.stall }}
