@@ -1,0 +1,228 @@
+//! Holds song events back while the sound itself is heard later than the
+//! player says, as with live vocal removal.
+//!
+//! A position is right at the moment its event is sent. Passing the event on
+//! exactly as late as the sound keeps every pause, skip and song change right.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::types::SourceEvent;
+
+/// `event` as it would be reported `later`.
+fn moved_on(event: &SourceEvent, later: Duration) -> SourceEvent {
+    let mut event = event.clone();
+    if let SourceEvent::NowPlaying(song) = &mut event {
+        if song.playing {
+            song.position_ms += later.as_millis() as u64;
+            if song.duration_ms > 0 {
+                song.position_ms = song.position_ms.min(song.duration_ms);
+            }
+        }
+    }
+    event
+}
+
+#[derive(Default)]
+struct DelayLine {
+    delay: Duration,
+    waiting: VecDeque<(Instant, SourceEvent)>,
+    last: Option<(Instant, SourceEvent)>,
+}
+
+impl DelayLine {
+    /// An event arrived. Returns it if it is due at once.
+    fn push(&mut self, now: Instant, event: SourceEvent) -> Option<SourceEvent> {
+        self.last = Some((now, event.clone()));
+        if self.delay.is_zero() {
+            return Some(event);
+        }
+        self.waiting.push_back((now + self.delay, event));
+        None
+    }
+
+    /// The delay changed. Returns what to show from now on.
+    fn set_delay(&mut self, now: Instant, delay: Duration) -> Option<SourceEvent> {
+        if delay == self.delay {
+            return None;
+        }
+        self.delay = delay;
+        self.waiting.clear();
+        let (at, last) = self.last.as_ref()?;
+        let current = moved_on(last, now.saturating_duration_since(*at));
+        if delay.is_zero() {
+            return Some(current);
+        }
+        // Nothing is heard until the delay has passed, so the song stands still.
+        self.waiting.push_back((now + delay, current.clone()));
+        let mut still = current;
+        if let SourceEvent::NowPlaying(song) = &mut still {
+            song.playing = false;
+        }
+        Some(still)
+    }
+
+    fn take_due(&mut self, now: Instant) -> Option<SourceEvent> {
+        let (due, _) = self.waiting.front()?;
+        (*due <= now).then(|| self.waiting.pop_front().expect("just seen").1)
+    }
+}
+
+struct Shared {
+    line: Mutex<(DelayLine, bool)>,
+    changed: Condvar,
+    sink: Box<dyn Fn(SourceEvent) + Send + Sync>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, (DelayLine, bool)> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Passes events to `sink`, at once or after the delay, always in order.
+/// `sink` must not call back into this.
+pub struct Delayed {
+    shared: Arc<Shared>,
+}
+
+impl Delayed {
+    pub fn new(sink: impl Fn(SourceEvent) + Send + Sync + 'static) -> Self {
+        let shared = Arc::new(Shared {
+            line: Mutex::default(),
+            changed: Condvar::new(),
+            sink: Box::new(sink),
+        });
+        let worker = shared.clone();
+        thread::spawn(move || {
+            let mut guard = worker.lock();
+            while !guard.1 {
+                let now = Instant::now();
+                if let Some(event) = guard.0.take_due(now) {
+                    (worker.sink)(event);
+                    continue;
+                }
+                let next = guard.0.waiting.front().map(|(due, _)| *due - now);
+                guard = match next {
+                    Some(wait) => {
+                        worker
+                            .changed
+                            .wait_timeout(guard, wait)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                    None => worker
+                        .changed
+                        .wait(guard)
+                        .unwrap_or_else(PoisonError::into_inner),
+                };
+            }
+        });
+        Self { shared }
+    }
+
+    pub fn push(&self, event: SourceEvent) {
+        let mut guard = self.shared.lock();
+        if let Some(event) = guard.0.push(Instant::now(), event) {
+            (self.shared.sink)(event);
+        }
+        self.shared.changed.notify_one();
+    }
+
+    pub fn set_delay(&self, delay: Duration) {
+        let mut guard = self.shared.lock();
+        if let Some(event) = guard.0.set_delay(Instant::now(), delay) {
+            (self.shared.sink)(event);
+        }
+        self.shared.changed.notify_one();
+    }
+}
+
+impl Drop for Delayed {
+    fn drop(&mut self) {
+        self.shared.lock().1 = true;
+        self.shared.changed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+    use crate::types::NowPlaying;
+
+    fn at(position_ms: u64, playing: bool) -> SourceEvent {
+        SourceEvent::NowPlaying(NowPlaying {
+            title: "Glass Harbor".into(),
+            artist: "Mira Vale".into(),
+            album: String::new(),
+            position_ms,
+            duration_ms: 200_000,
+            playing,
+        })
+    }
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn no_delay_passes_events_straight_on() {
+        let mut line = DelayLine::default();
+        let now = Instant::now();
+        assert_eq!(line.push(now, at(5, true)), Some(at(5, true)));
+        assert_eq!(line.take_due(now + MS(9999)), None);
+    }
+
+    #[test]
+    fn turning_it_on_holds_the_song_until_sound_returns() {
+        let mut line = DelayLine::default();
+        let t = Instant::now();
+        line.push(t, at(10_000, true));
+        // Half a second later the song is at 10.5 s and the sound stops.
+        assert_eq!(
+            line.set_delay(t + MS(500), MS(1500)),
+            Some(at(10_500, false))
+        );
+        assert_eq!(line.take_due(t + MS(1999)), None);
+        assert_eq!(line.take_due(t + MS(2000)), Some(at(10_500, true)));
+    }
+
+    #[test]
+    fn a_pause_arrives_as_late_as_its_sound() {
+        let mut line = DelayLine::default();
+        let t = Instant::now();
+        line.set_delay(t, MS(1500));
+        assert_eq!(line.push(t, at(10_000, true)), None);
+        assert_eq!(line.push(t + MS(700), at(10_700, false)), None);
+        assert_eq!(line.take_due(t + MS(1500)), Some(at(10_000, true)));
+        assert_eq!(line.take_due(t + MS(1500)), None);
+        assert_eq!(line.take_due(t + MS(2200)), Some(at(10_700, false)));
+    }
+
+    #[test]
+    fn turning_it_off_jumps_to_the_player() {
+        let mut line = DelayLine::default();
+        let t = Instant::now();
+        line.set_delay(t, MS(1500));
+        line.push(t, at(10_000, true));
+        assert_eq!(line.set_delay(t + MS(400), MS(0)), Some(at(10_400, true)));
+        assert_eq!(line.take_due(t + MS(9999)), None);
+    }
+
+    #[test]
+    fn the_worker_delivers_in_order_and_on_time() {
+        let (tx, rx) = channel();
+        let delayed = Delayed::new(move |event| tx.send((Instant::now(), event)).unwrap());
+        delayed.set_delay(MS(80));
+        let start = Instant::now();
+        delayed.push(at(1, true));
+        delayed.push(at(2, true));
+        for expected in [1, 2] {
+            let (when, event) = rx.recv_timeout(MS(2000)).unwrap();
+            assert_eq!(event, at(expected, true));
+            assert!(when - start >= MS(79));
+        }
+    }
+}

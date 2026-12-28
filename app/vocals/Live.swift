@@ -1,0 +1,285 @@
+// Takes the sound every other app plays, silences the original, and plays it
+// again without the voice. Works through a Core Audio process tap (macOS 14.2).
+import AVFoundation
+import CoreAudio
+import os
+
+/// Stereo sound addressed by its position since the start. One thread writes, another reads.
+final class Ring {
+    private let size: Int
+    private var left: [Float]
+    private var right: [Float]
+    private var end = 0
+    private let lock = OSAllocatedUnfairLock()
+
+    init(size: Int) {
+        self.size = size
+        left = [Float](repeating: 0, count: size)
+        right = left
+    }
+
+    var written: Int { lock.withLockUnchecked { end } }
+
+    func write(_ count: Int, _ sample: (Int) -> (Float, Float)) {
+        lock.withLockUnchecked {
+            for i in 0..<count { (left[(end + i) % size], right[(end + i) % size]) = sample(i) }
+            end += count
+        }
+    }
+
+    /// Calls `take` for each sample. Sound that is not there yet, or already gone, is silence.
+    func read(from start: Int, _ count: Int, _ take: (Int, Float, Float) -> Void) {
+        lock.withLockUnchecked {
+            for i in 0..<count {
+                let at = start + i
+                if at >= 0, at < end, at >= end - size {
+                    take(i, left[at % size], right[at % size])
+                } else {
+                    take(i, 0, 0)
+                }
+            }
+        }
+    }
+}
+
+/// Changes the sample rate of a stream that arrives in pieces.
+final class Resampler {
+    private let converter: AVAudioConverter
+    private let from: AVAudioFormat
+    private let to: AVAudioFormat
+
+    init(from: Double, to: Double) throws {
+        self.from = AVAudioFormat(standardFormatWithSampleRate: from, channels: 2)!
+        self.to = AVAudioFormat(standardFormatWithSampleRate: to, channels: 2)!
+        guard let converter = AVAudioConverter(from: self.from, to: self.to) else {
+            throw Failure("Cannot convert from \(from) to \(to) Hz.")
+        }
+        converter.primeMethod = .none
+        self.converter = converter
+    }
+
+    func convert(_ sound: Stereo) throws -> Stereo {
+        let count = sound.left.count
+        guard count > 0 else { return ([], []) }
+        let input = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: AVAudioFrameCount(count))!
+        input.frameLength = AVAudioFrameCount(count)
+        input.floatChannelData![0].update(from: sound.left, count: count)
+        input.floatChannelData![1].update(from: sound.right, count: count)
+        let room = Double(count) * to.sampleRate / from.sampleRate + 1024
+        let output = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(room))!
+        var given = false
+        var problem: NSError?
+        converter.convert(to: output, error: &problem) { _, status in
+            status.pointee = given ? .noDataNow : .haveData
+            defer { given = true }
+            return given ? nil : input
+        }
+        if let problem { throw problem }
+        let frames = Int(output.frameLength)
+        let data = output.floatChannelData!
+        return (Array(UnsafeBufferPointer(start: data[0], count: frames)),
+                Array(UnsafeBufferPointer(start: data[1], count: frames)))
+    }
+}
+
+private func check(_ status: OSStatus, _ what: String) throws {
+    if status != noErr { throw Failure("\(what) failed (\(status)).") }
+}
+
+private func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                               mElement: kAudioObjectPropertyElementMain)
+}
+
+private let system = AudioObjectID(kAudioObjectSystemObject)
+
+func defaultOutput() throws -> AudioObjectID {
+    var where_ = address(kAudioHardwarePropertyDefaultOutputDevice)
+    var device = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    try check(AudioObjectGetPropertyData(system, &where_, 0, nil, &size, &device), "Finding the sound output")
+    if device == kAudioObjectUnknown { throw Failure("This Mac has no sound output.") }
+    return device
+}
+
+private func uid(of device: AudioObjectID) throws -> String {
+    var where_ = address(kAudioDevicePropertyDeviceUID)
+    var name: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    try check(AudioObjectGetPropertyData(device, &where_, 0, nil, &size, &name), "Reading the sound output")
+    return name!.takeRetainedValue() as String
+}
+
+private func ownProcess() throws -> AudioObjectID {
+    var where_ = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
+    var pid = ProcessInfo.processInfo.processIdentifier
+    var object = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    try check(AudioObjectGetPropertyData(system, &where_, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &object),
+              "Finding this process")
+    // Without this the tap would record and silence what we play.
+    if object == kAudioObjectUnknown { throw Failure("macOS does not know this process yet.") }
+    return object
+}
+
+final class Live {
+    /// Seconds between a sound being played by the app and being heard.
+    let delay: Double
+    let device: AudioObjectID
+    private var tap = AudioObjectID(kAudioObjectUnknown)
+    private var aggregate = AudioObjectID(kAudioObjectUnknown)
+    private var io: AudioDeviceIOProcID?
+    private let queue = DispatchQueue(label: "lytra.vocals.io", qos: .userInteractive)
+    private let stopping = OSAllocatedUnfairLock(initialState: false)
+    private let done = DispatchSemaphore(value: 0)
+    private let heard = OSAllocatedUnfairLock(initialState: false)
+    private let missed = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Whether anything but silence has arrived. Without permission macOS sends only zeros.
+    var hasHeardSound: Bool { heard.withLock { $0 } }
+    /// Samples that were not ready in time.
+    var missedSamples: Int { missed.withLock { $0 } }
+
+    init(model: VoiceModel, hop: Int, modelTime: Double, failed: @escaping (Error) -> Void) throws {
+        device = try defaultOutput()
+        let output = try uid(of: device)
+
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [try ownProcess()])
+        description.name = "Lytra"
+        description.isPrivate = true
+        // The original comes back by itself if this program stops reading.
+        description.muteBehavior = .mutedWhenTapped
+
+        let remover = Remover(window: model.window, hop: hop, separate: model.voice)
+        delay = Double(remover.delay) / VoiceModel.sampleRate + modelTime * 1.5 + 0.15
+
+        try check(AudioHardwareCreateProcessTap(description, &tap), "Listening to other apps")
+        do {
+            try start(description.uuid, output, remover, failed)
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    private func start(_ id: UUID, _ output: String, _ remover: Remover, _ failed: @escaping (Error) -> Void) throws {
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var where_ = address(kAudioTapPropertyFormat)
+        try check(AudioObjectGetPropertyData(tap, &where_, 0, nil, &size, &format), "Reading the sound format")
+        guard format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32,
+              format.mChannelsPerFrame == 2 else { throw Failure("Unexpected sound format.") }
+
+        let settings: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Lytra",
+            kAudioAggregateDeviceUIDKey: "com.ghigog.lytra.\(UUID().uuidString)",
+            kAudioAggregateDeviceMainSubDeviceKey: output,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: output]],
+            kAudioAggregateDeviceTapListKey: [
+                [kAudioSubTapUIDKey: id.uuidString, kAudioSubTapDriftCompensationKey: true],
+            ],
+        ]
+        try check(AudioHardwareCreateAggregateDevice(settings as CFDictionary, &aggregate), "Preparing the sound output")
+
+        var rate = 0.0
+        size = UInt32(MemoryLayout<Double>.size)
+        where_ = address(kAudioDevicePropertyNominalSampleRate)
+        try check(AudioObjectGetPropertyData(aggregate, &where_, 0, nil, &size, &rate), "Reading the sample rate")
+
+        let captured = Ring(size: Int(rate * 20)), cleaned = Ring(size: Int(rate * 20))
+        let toModel = try Resampler(from: rate, to: VoiceModel.sampleRate)
+        let toOutput = try Resampler(from: VoiceModel.sampleRate, to: rate)
+        // `cleaned` starts with the oldest sound that a hop returns, which is
+        // from before the start by the lookahead.
+        let early = Int(Double(Remover.lookahead + Remover.fade) / VoiceModel.sampleRate * rate)
+        let behind = Int(delay * rate) - early
+        let sound = heard, missed = missed
+
+        let thread = Thread { [stopping, done] in
+            defer { done.signal() }
+            var next = 0
+            var waiting: Stereo = ([], [])
+            do {
+                while !stopping.withLock({ $0 }) {
+                    let count = min(captured.written - next, Int(rate))
+                    if count < 256 { Thread.sleep(forTimeInterval: 0.005); continue }
+                    var piece: Stereo = ([], [])
+                    piece.left.reserveCapacity(count)
+                    piece.right.reserveCapacity(count)
+                    captured.read(from: next, count) { _, l, r in piece.left.append(l); piece.right.append(r) }
+                    next += count
+                    let converted = try toModel.convert(piece)
+                    waiting.left += converted.left
+                    waiting.right += converted.right
+                    while waiting.left.count >= remover.hop {
+                        let hop = remover.hop
+                        let out = try autoreleasepool {
+                            try toOutput.convert(remover.process((Array(waiting.left[..<hop]), Array(waiting.right[..<hop]))))
+                        }
+                        waiting.left.removeFirst(hop)
+                        waiting.right.removeFirst(hop)
+                        cleaned.write(out.left.count) { (out.left[$0], out.right[$0]) }
+                    }
+                }
+            } catch {
+                failed(error)
+            }
+        }
+        thread.qualityOfService = .userInitiated
+        thread.stackSize = 8 << 20
+
+        var played = 0
+        try check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, queue) { _, input, _, output, _ in
+            let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+            let outputs = UnsafeMutableAudioBufferListPointer(output)
+            // The output device's own inputs, if any, come before the tap.
+            guard let tapped = inputs.last, let from = tapped.mData?.assumingMemoryBound(to: Float.self) else { return }
+            let frames = Int(tapped.mDataByteSize) / 8
+            var loud = false
+            captured.write(frames) {
+                let pair = (from[$0 * 2], from[$0 * 2 + 1])
+                loud = loud || pair.0 != 0 || pair.1 != 0
+                return pair
+            }
+            if loud { sound.withLock { $0 = true } }
+
+            for buffer in outputs { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
+            guard let first = outputs.first, let to = first.mData?.assumingMemoryBound(to: Float.self) else { return }
+            let channels = Int(first.mNumberChannels)
+            let second = channels == 1 && outputs.count > 1 ? outputs[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            let start = played - behind
+            let late = start + frames - max(cleaned.written, start)
+            if start >= 0, late > 0 { missed.withLock { $0 += late } }
+            cleaned.read(from: start, min(frames, Int(first.mDataByteSize) / (4 * channels))) { i, l, r in
+                to[i * channels] = l
+                if channels > 1 { to[i * channels + 1] = r } else { second?[i] = r }
+            }
+            played += frames
+        }, "Preparing playback")
+        thread.start()
+        started = true
+        try check(AudioDeviceStart(aggregate, io), "Starting playback")
+    }
+
+    private var started = false
+
+    func close() {
+        if let io {
+            AudioDeviceStop(aggregate, io)
+            AudioDeviceDestroyIOProcID(aggregate, io)
+        }
+        io = nil
+        if started {
+            stopping.withLock { $0 = true }
+            done.wait()
+            started = false
+        }
+        if aggregate != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregate) }
+        if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+        aggregate = AudioObjectID(kAudioObjectUnknown)
+        tap = AudioObjectID(kAudioObjectUnknown)
+    }
+}

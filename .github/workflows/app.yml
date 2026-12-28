@@ -64,6 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: app }
       - run: scripts/build-mac-adapter.sh
+      - run: scripts/build-mac-vocals.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: npm ci

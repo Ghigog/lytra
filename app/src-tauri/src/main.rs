@@ -4,10 +4,13 @@ mod geometry;
 mod overlay;
 mod platform;
 mod tray;
+mod vocals;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use lytra_core::delay::Delayed;
+use lytra_core::estimate;
 use lytra_core::lrclib::LrclibClient;
 use lytra_core::session::Session;
 use lytra_core::{LyricsState, SourceEvent};
@@ -29,7 +32,29 @@ struct Snapshot {
 struct Playback {
     song: Mutex<SourceEvent>,
     session: Session,
+    /// Between the song source and everything else.
+    delayed: Delayed,
     source: Mutex<Option<SourceHandle>>,
+}
+
+/// Whether to guess word timing for songs that only have line timing.
+pub struct GuessWords(AtomicBool);
+
+impl GuessWords {
+    fn apply(&self, mut state: LyricsState) -> LyricsState {
+        if let (true, LyricsState::Synced { lines }) = (self.0.load(Ordering::Relaxed), &mut state)
+        {
+            estimate::fill_words(lines);
+        }
+        state
+    }
+}
+
+pub fn set_guess_words(app: &AppHandle, on: bool) {
+    let guess = app.state::<GuessWords>();
+    guess.0.store(on, Ordering::Relaxed);
+    let lyrics = app.state::<Playback>().session.lyrics();
+    let _ = app.emit("lyrics", guess.apply(lyrics));
 }
 
 /// Whether the built-in sample song is on. It shows word-by-word highlighting.
@@ -51,6 +76,7 @@ fn snapshot(
     playback: State<'_, Playback>,
     overlay: State<'_, Overlay>,
     sample: State<'_, Sample>,
+    guess: State<'_, GuessWords>,
 ) -> Snapshot {
     Snapshot {
         song: playback
@@ -58,7 +84,7 @@ fn snapshot(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone(),
-        lyrics: playback.session.lyrics(),
+        lyrics: guess.apply(playback.session.lyrics()),
         overlay: overlay.state(),
         sample: sample.is_on(),
     }
@@ -66,20 +92,25 @@ fn snapshot(
 
 fn start_playback(app: &AppHandle) {
     let lyrics_app = app.clone();
+    let song_app = app.clone();
     app.manage(Playback {
         song: Mutex::new(SourceEvent::Idle),
         session: Session::new(Arc::new(LrclibClient::new()), move |state| {
+            let state = lyrics_app.state::<GuessWords>().apply(state);
             let _ = lyrics_app.emit("lyrics", state);
+        }),
+        delayed: Delayed::new(move |event| {
+            let playback = song_app.state::<Playback>();
+            *playback.song.lock().unwrap_or_else(PoisonError::into_inner) = event.clone();
+            let _ = song_app.emit("song", &event);
+            playback.session.handle_event(&event);
         }),
         source: Mutex::new(None),
     });
     let mac_adapter_dir = app.path().resource_dir().ok().map(|dir| dir.join("mac"));
-    let song_app = app.clone();
+    let source_app = app.clone();
     let handle = lytra_song_source::start(SourceConfig { mac_adapter_dir }, move |event| {
-        let playback = song_app.state::<Playback>();
-        *playback.song.lock().unwrap_or_else(PoisonError::into_inner) = event.clone();
-        let _ = song_app.emit("song", &event);
-        playback.session.handle_event(&event);
+        source_app.state::<Playback>().delayed.push(event);
     });
     let playback = app.state::<Playback>();
     *playback
@@ -101,6 +132,7 @@ fn main() {
             });
         }))
         .manage(Overlay::default())
+        .manage(GuessWords(AtomicBool::new(true)))
         .manage(Sample(AtomicBool::new(
             std::env::args().any(|arg| arg == "--sample"),
         )))
@@ -120,6 +152,7 @@ fn main() {
         platform::prepare(app, &window)?;
         tray::create(app)?;
         start_playback(app.handle());
+        vocals::setup(app)?;
         overlay::place(&window);
         platform::show(&window)?;
         // Again, because Linux window managers place a new window themselves.
@@ -131,6 +164,7 @@ fn main() {
     .expect("Lytra could not start")
     .run(|app, event| {
         if let RunEvent::Exit = event {
+            vocals::stop(app);
             // Ends song detection and its helper process.
             let playback = app.state::<Playback>();
             let source = playback

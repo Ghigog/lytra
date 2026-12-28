@@ -4,5 +4,7 @@
 <dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Lytra asks Spotify and Music which song is playing, to show its lyrics.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Lytra listens to the song that is playing so it can play it back without the vocals. Nothing is recorded or sent anywhere.</string>
 </dict>
 </plist>

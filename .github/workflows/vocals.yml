@@ -1,0 +1,40 @@
+name: Vocal removal
+
+# Plays a test song on a Mac and measures what comes out of the speakers.
+on:
+  pull_request:
+    paths: ["app/vocals/**", "app/crates/vocals/**", "app/scripts/ci/vocals/**", "app/scripts/build-mac-vocals.sh", ".github/workflows/vocals.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vocals-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: app }
+      - run: scripts/build-mac-vocals.sh
+      - uses: actions/cache@v5
+        with: { path: /tmp/model, key: "vocals-model-${{ hashFiles('app/crates/vocals/src/model.rs') }}" }
+      - name: Download the model the way the app does
+        run: LYTRA_MODEL_DIR=/tmp/model cargo test -q --locked -p lytra-vocals -- --ignored --nocapture
+      - name: Make a test song and take the voice out of the file
+        run: scripts/ci/vocals/file.sh /tmp/vocals /tmp/model/*.mlpackage
+      - name: Take the voice out of what another app is playing
+        if: success() || failure()
+        run: scripts/ci/vocals/live.sh /tmp/vocals /tmp/model/*.mlpackage
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: vocals, path: /tmp/vocals, if-no-files-found: ignore }
