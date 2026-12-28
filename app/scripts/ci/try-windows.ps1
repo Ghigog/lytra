@@ -132,10 +132,21 @@ Shot 'moved'
 function Family { $all = Get-CimInstance Win32_Process; $ids = @($lytra.Id)
   do { $n = $ids.Count; $ids = @($all | Where-Object { $ids -contains $_.ProcessId -or $ids -contains $_.ParentProcessId } | ForEach-Object ProcessId) } while ($ids.Count -ne $n)
   Get-Process -Id $ids -ErrorAction SilentlyContinue }
-$before = Family | Group-Object Id -AsHashTable
+# Copied now, because process objects read their times only when asked.
+$before = @{}; Family | ForEach-Object { $before[[int] $_.Id] = $_.TotalProcessorTime.TotalSeconds }
 Start-Sleep 20
-Family | ForEach-Object { if ($before[$_.Id]) { '{0,-20} {1,6:n1}%  {2,5:n0} MB' -f $_.ProcessName, (($_.CPU - $before[$_.Id][0].CPU) * 5), ($_.WorkingSet64 / 1MB) } }
+$total = 0
+Family | ForEach-Object { if ($before.ContainsKey([int] $_.Id)) {
+  $used = ($_.TotalProcessorTime.TotalSeconds - $before[[int] $_.Id]) * 5; $total += $used
+  '{0,-20} {1,6:n1}%  {2,5:n0} MB' -f $_.ProcessName, $used, ($_.WorkingSet64 / 1MB) } }
+'total {0:n1}%' -f $total
 Check 'still running' (-not $lytra.HasExited)
-Stop-Process $lytra
+Stop-Process $lytra; Start-Sleep 3
+$watch.Restart()
+$again = Start-Process target\release\lytra.exe '--sample' -PassThru
+do { Start-Sleep -Milliseconds 100 } while ([Win]::Find($again.Id) -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 60)
+'second start: {0:n1} s' -f $watch.Elapsed.TotalSeconds
+Check 'opens within 10 seconds the second time' ($watch.Elapsed.TotalSeconds -lt 10)
+Stop-Process $again
 $back.Close()
 if ($script:failed) { exit 1 }

@@ -10,6 +10,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Lytra",
         "width": 800,
         "height": 180,
