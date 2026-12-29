@@ -33,7 +33,8 @@ fn main() {
             for at in (from..levels.len()).step_by(54) {
                 let piece = &levels[at..levels.len().min(at + 54)];
                 heard.add(at as u64 * 100, piece);
-                let versions = [shown.clone(), shifted(&lines, wrong_by)];
+                // Lines from before the song are lost, but the service has them.
+                let versions = [shown.clone(), shifted(&lines, wrong_by.max(0))];
                 if let Some(place) = heard.place(&versions, true) {
                     shown = shifted(&versions[place.version], place.shift_ms);
                     let last = (shown.last(), lines.last());

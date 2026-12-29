@@ -397,7 +397,7 @@ enum Voice {
     static func tell(_ voice: [Float], in ahead: Double) {
         let levels = stride(from: 0, to: voice.count - step + 1, by: step).map { at in
             let power = voice[at..<(at + step)].reduce(0) { $0 + $1 * $1 } / Float(step)
-            return Int((10 * log10(power + 1e-9)).rounded())
+            return power.isFinite ? Int((10 * log10(power + 1e-9)).rounded()) : -90
         }
         reportLater { ["state": "voice", "ahead": Int(ahead * 1000), "levels": levels] }
     }

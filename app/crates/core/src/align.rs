@@ -16,6 +16,8 @@ pub const STEP_MS: u64 = 100;
 /// Only this much is compared, so that a video that stopped in between can be
 /// followed again.
 const WINDOW: usize = 1200;
+/// Less than this says little, and a few lines fit in many places.
+const LEAST: usize = 400;
 /// The largest shift.
 const FAR: i64 = 600;
 /// Shifts that are nearer to each other than this are the same.
@@ -26,12 +28,12 @@ const AROUND: std::ops::RangeInclusive<i64> = -8..=10;
 const INPUTS: usize = 21;
 /// For each step around, then how much louder it gets, then the constant.
 const BEGINS: [f32; INPUTS] = [
-    0.244, 0.115, -0.382, 0.068, -0.153, -0.223, -1.359, -0.661, 1.762, 0.003, 0.945, 0.111, 0.373,
-    0.913, -0.470, 0.909, -0.242, 0.285, 0.233, 0.227, 0.232,
+    0.382, -0.262, -0.010, -0.188, -0.042, -0.361, -1.489, -0.584, 2.371, -0.259, 0.462, 0.586,
+    0.177, 0.669, -0.224, 0.657, 0.099, -0.227, 0.432, 0.103, 0.188,
 ];
 const SINGS: [f32; INPUTS] = [
-    0.955, 0.034, 0.105, 0.121, 0.089, 0.091, 0.149, 0.329, 0.268, 0.082, 0.085, 0.112, 0.089,
-    0.089, 0.086, 0.092, 0.099, 0.065, 0.890, -0.009, 3.745,
+    1.101, 0.054, 0.132, 0.117, 0.103, 0.117, 0.168, 0.366, 0.286, 0.119, 0.089, 0.122, 0.101,
+    0.073, 0.091, 0.090, 0.131, 0.084, 1.023, 0.001, 4.513,
 ];
 /// How much each says, as neighbouring moments are alike.
 const BEGINS_WEIGHT: f32 = 1.0;
@@ -94,7 +96,7 @@ impl Heard {
         let from = self.end.saturating_sub(WINDOW);
         let levels = &self.levels[from..self.end];
         let mut known: Vec<f32> = levels.iter().copied().filter(|v| !v.is_nan()).collect();
-        if known.len() < 200 {
+        if known.len() < LEAST {
             return None;
         }
         known.sort_unstable_by(f32::total_cmp);
