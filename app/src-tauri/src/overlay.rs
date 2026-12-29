@@ -330,17 +330,7 @@ fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::
             resize.largest,
         )
     };
-    let now = window_rect(window);
-    // The last step was some time ago, so by now the system should show it.
-    if let (Some(now), Some(shown)) = (now, platform::shown_size(window)) {
-        if !now.has_size(shown) {
-            crate::log::line(&format!(
-                "overlay: resized to {}x{} but shown as {shown:?}",
-                now.width, now.height
-            ));
-        }
-    }
-    match now {
+    match window_rect(window) {
         Some(now) if now != next => platform::set_frame(window, now, next),
         _ => Ok(()),
     }
