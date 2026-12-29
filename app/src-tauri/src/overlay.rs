@@ -217,8 +217,15 @@ fn check(app: &AppHandle) -> bool {
     } else {
         if let Some(size) = inner.page.check(rect, shown, now) {
             // The window's own events may need the lock.
+            let first = inner.page.nudged.is_some();
             drop(inner);
+            if first {
+                platform::resizing(&window, true);
+            }
             let _ = platform::set_frame(&window, rect, size);
+            if !first {
+                platform::resizing(&window, false);
+            }
             return true;
         }
     }
@@ -278,6 +285,7 @@ pub fn resize_begin(window: WebviewWindow, overlay: State<'_, Overlay>, edge: Ed
         let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
         (size.width, size.height)
     });
+    platform::resizing(&window, true);
     overlay.lock().resize = match (window_rect(&window), platform::cursor(&window), largest) {
         (Some(start), Some(cursor), Some(largest)) => Some(Resize {
             edge,
@@ -348,6 +356,7 @@ pub fn page_size(overlay: State<'_, Overlay>, width: f64, height: f64) {
 pub fn resize_end(window: WebviewWindow, overlay: State<'_, Overlay>) {
     let _ = follow_edge(&window, &overlay, true);
     overlay.lock().resize = None;
+    platform::resizing(&window, false);
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! no public way to do this: the functions are looked up when the app runs, and
 //! without them the window works as before, but blinks.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::{c_int, c_void, CStr};
 use std::ptr::NonNull;
 
@@ -31,15 +31,19 @@ struct SkyLight {
     copy_spaces: unsafe extern "C" fn(Connection, c_int, &Ids) -> *mut Ids,
     add: unsafe extern "C" fn(Connection, &Ids, &Ids),
     remove: unsafe extern "C" fn(Connection, &Ids, &Ids),
+    active: unsafe extern "C" fn(Connection) -> SpaceId,
     bounds: unsafe extern "C" fn(Connection, u32, *mut CGRect) -> c_int,
 }
 
 struct OwnSpace {
     skylight: SkyLight,
     space: SpaceId,
+    /// The desktops the window was taken off last.
+    desktops: RefCell<Vec<SpaceId>>,
 }
 
 thread_local! {
+    static AWAY: Cell<bool> = const { Cell::new(false) };
     /// Only used on the main thread. `None` when macOS lacks the functions.
     static OWN_SPACE: OnceCell<Option<OwnSpace>> = const { OnceCell::new() };
 }
@@ -47,11 +51,50 @@ thread_local! {
 /// Moves the window with this number into Lytra's own space, or puts it back
 /// there. Call on the main thread, once the window is on screen.
 pub fn keep(window_number: isize) {
+    if AWAY.get() || mode() == "off" {
+        return;
+    }
     OWN_SPACE.with(|own| {
         if let Some(own) = own.get_or_init(OwnSpace::create) {
             own.keep(window_number);
         }
     });
+}
+
+fn mode() -> String {
+    std::env::var("LYTRA_SPACE").unwrap_or_default()
+}
+
+/// Puts the window back on the desktops until `come_back`. In a space of its own
+/// macOS can go on showing the old size after a resize, with the new contents
+/// squeezed into it.
+pub fn leave(window_number: isize) {
+    if AWAY.get() || !mode().is_empty() {
+        return;
+    }
+    OWN_SPACE.with(|own| {
+        if let Some(Some(own)) = own.get() {
+            AWAY.set(true);
+            own.leave(window_number);
+        }
+    });
+}
+
+/// Trial: join the own space again after each step.
+pub fn resized(window_number: isize) {
+    if mode() == "rejoin" {
+        OWN_SPACE.with(|own| {
+            if let Some(Some(own)) = own.get() {
+                own.leave(window_number);
+                own.keep(window_number);
+            }
+        });
+    }
+}
+
+pub fn come_back(window_number: isize) {
+    AWAY.set(false);
+    keep(window_number);
 }
 
 /// The size at which macOS shows the window. It should be what we asked for.
@@ -132,6 +175,7 @@ impl OwnSpace {
             remove: function!(
                 c"CGSRemoveWindowsFromSpaces" as unsafe extern "C" fn(Connection, &Ids, &Ids)
             ),
+            active: function!(c"CGSGetActiveSpace" as unsafe extern "C" fn(Connection) -> SpaceId),
             bounds: function!(
                 c"CGSGetWindowBounds"
                     as unsafe extern "C" fn(Connection, u32, *mut CGRect) -> c_int
@@ -146,7 +190,11 @@ impl OwnSpace {
         set_level(skylight.connection, space, LEVEL);
         show(skylight.connection, &ids(&[space]));
         // The window server removes the space when the app ends.
-        Some(Self { skylight, space })
+        Some(Self {
+            skylight,
+            space,
+            desktops: RefCell::default(),
+        })
     }
 
     fn keep(&self, window_number: isize) {
@@ -171,7 +219,29 @@ impl OwnSpace {
                 .collect();
             if !desktops.is_empty() {
                 remove(connection, &window, &ids(&desktops));
+                self.desktops.replace(desktops);
             }
+        }
+    }
+
+    fn leave(&self, window_number: isize) {
+        let SkyLight {
+            connection,
+            add,
+            remove,
+            active,
+            ..
+        } = self.skylight;
+        let window = NSArray::from_retained_slice(&[NSNumber::new_isize(window_number)]);
+        let mut desktops = self.desktops.borrow().clone();
+        // SAFETY: checked when loaded.
+        unsafe {
+            let now = active(connection);
+            if !desktops.contains(&now) {
+                desktops.push(now);
+            }
+            add(connection, &window, &ids(&desktops));
+            remove(connection, &window, &ids(&[self.space]));
         }
     }
 }
