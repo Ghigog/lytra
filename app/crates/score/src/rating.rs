@@ -221,7 +221,9 @@ pub fn rate(sung_notes: &[Sung]) -> Option<Rating> {
     let sung = (share / WHOLE).min(1.0);
     let harmony = bonus(sung_notes);
     Some(Rating {
-        score: (percent(pitch * sung) + harmony).min(100),
+        // Parts without singing cost nothing. Not everyone knows the whole song,
+        // and the melody may hold something that nobody sings.
+        score: (percent(pitch) + harmony).min(100),
         pitch: percent(pitch),
         sung: percent(sung),
         harmony,

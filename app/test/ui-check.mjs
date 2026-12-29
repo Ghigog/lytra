@@ -162,6 +162,23 @@ await check('the current line is right at several times', async () => {
   }
 });
 
+await check('the next line shows rather than the one before when both do not fit', async () => {
+  for (const [state, before] of [['long', false], ['synced', true]]) {
+    const page = await open(`?state=${state}&paused&t=13000`);
+    const lines = await page.evaluate(() => {
+      const box = document.querySelector('#lines').getBoundingClientRect();
+      const now = Number(document.querySelector('.line.current').dataset.index);
+      return [...document.querySelectorAll('.line')].filter((n) => n.style.opacity > 0).map((n) => {
+        const { top, bottom } = n.getBoundingClientRect();
+        return [n.dataset.index - now, top >= box.top - 2 && bottom <= box.bottom + 2];
+      });
+    });
+    assert.ok(lines.some(([i, whole]) => i === 1 && whole), `${state}: ${JSON.stringify(lines)}`);
+    assert.equal(lines.some(([i]) => i === -1), before, `${state}: ${JSON.stringify(lines)}`);
+    await page.close();
+  }
+});
+
 await check('word fill matches the time when paused, left to right and right to left', async () => {
   for (const t of [800, 1500, 2750, 8999, 17900, 33333]) {
     const page = await open(`?state=words&paused&t=${t}`);
@@ -424,9 +441,9 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.equal(await page.locator('#rating').isVisible(), true);
   assert.equal(await page.locator('#lines').isVisible(), false);
   assert.equal(await page.locator('#rating-head').textContent(), 'Great singing');
-  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung');
+  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune. You sang 94% of it.');
   await emit(page, 'rating', { title: 'Tide', score: 92, pitch: 91, sung: 94, harmony: 6 });
-  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung + 6% harmony');
+  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune + 6% harmony. You sang 94% of it.');
   // It covers the lyrics only until something plays.
   await emit(page, 'singing', { on: true, score: null, hint: null });
   assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '92% Last song');
@@ -460,6 +477,15 @@ await check('a skip counts down to the sound', async () => {
   await page.waitForTimeout(700);
   assert.equal(await page.locator('#artist').textContent(), 'Starts in 1…');
   await emit(page, 'song', song(0));
+  assert.equal(await page.locator('#artist').textContent(), artist);
+  // Paused and resumed so soon that the pause itself is still to be heard.
+  await emit(page, 'starting', 2500);
+  assert.equal(await page.locator('#artist').textContent(), artist);
+  await emit(page, 'song', song(700, { playing: false }));
+  assert.match(await page.locator('#artist').textContent(), /^Starts in [23]…$/);
+  await page.waitForTimeout(1600);
+  assert.equal(await page.locator('#artist').textContent(), 'Starts in 1…');
+  await emit(page, 'song', song(700));
   assert.equal(await page.locator('#artist').textContent(), artist);
   await page.close();
 });

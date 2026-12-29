@@ -139,6 +139,10 @@ fn start_playback(app: &AppHandle) {
         let skipped = playback.delayed.push(event.clone());
         if skipped.is_none() && !playback.delayed.delay().is_zero() {
             singing::coming(&source_app, &event);
+            if playback.delayed.resumed() {
+                let delay = playback.delayed.delay();
+                let _ = source_app.emit("starting", delay.as_millis() as u64);
+            }
         }
         if let Some(ago) = skipped {
             let delay = playback.delayed.delay();

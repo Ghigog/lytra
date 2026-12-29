@@ -104,7 +104,7 @@ struct Singer {
     canceller: AudioProcessing,
     /// How much of the microphone's sound goes around the canceller, between 0
     /// and 1. The canceller takes a voice that follows the song for an echo of
-    /// it, so it is only for speakers that are about as loud as the voice.
+    /// it, so it is only for when the speakers can be heard next to the voice.
     clear: f32,
     /// Frames with a voice since the song began, and how many of them were clear.
     voiced: (usize, usize),
@@ -252,6 +252,9 @@ fn canceller(settings: EchoCanceller3Config) -> AudioProcessing {
 fn gentle() -> EchoCanceller3Config {
     let mut gentle = EchoCanceller3Config::default();
     gentle.ep_strength.default_gain = 0.1;
+    // In blocks of 4 ms. Rooms ring for longer than the default allows for.
+    gentle.filter.refined.length_blocks = 30;
+    gentle.filter.coarse.length_blocks = 30;
     for tuning in [
         &mut gentle.suppressor.normal_tuning,
         &mut gentle.suppressor.nearend_tuning,

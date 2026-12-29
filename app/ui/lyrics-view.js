@@ -89,7 +89,12 @@ export function createLyricsView(box) {
     const scaleOf = (i) => (i === index ? 1 : SMALL);
     const heightOf = (i) => nodes.get(i).offsetHeight * scaleOf(i);
     // Before the first line, it waits just below the middle.
-    const top = index < 0 ? box.clientHeight * 0.55 : (box.clientHeight - heightOf(anchor)) / 2;
+    let top = index < 0 ? box.clientHeight * 0.55 : (box.clientHeight - heightOf(anchor)) / 2;
+    // With little room, the next line matters more than the one before.
+    if (index >= 0 && nodes.has(anchor + 1)) {
+      const highest = box.clientHeight - heightOf(anchor) - gap - heightOf(anchor + 1);
+      if (highest >= 0) top = Math.min(top, highest);
+    }
     places.set(anchor, top);
     for (let i = anchor - 1, y = top; nodes.has(i); i--) places.set(i, (y -= heightOf(i) + gap));
     for (let i = anchor + 1, y = top + heightOf(anchor) + gap; nodes.has(i); i++) {

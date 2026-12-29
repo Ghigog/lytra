@@ -68,6 +68,8 @@ struct DelayLine {
     last: Option<(Instant, SourceEvent)>,
     /// Whether the last event was a skip, and how long before it that was.
     skipped: Option<Duration>,
+    /// Whether the last event went on with a paused song.
+    resumed: bool,
 }
 
 impl DelayLine {
@@ -75,6 +77,9 @@ impl DelayLine {
     fn push(&mut self, now: Instant, event: SourceEvent) -> Option<SourceEvent> {
         let before = self.last.replace((now, event.clone()));
         self.skipped = None;
+        self.resumed = !self.delay.is_zero()
+            && matches!((&before, &event),
+                (Some((_, SourceEvent::NowPlaying(old))), SourceEvent::NowPlaying(new)) if !old.playing && new.playing);
         if self.delay.is_zero() {
             return Some(event);
         }
@@ -177,6 +182,12 @@ impl Delayed {
         guard.0.skipped
     }
 
+    /// Whether the event pushed last went on with a paused song, whose sound
+    /// comes back after the delay.
+    pub fn resumed(&self) -> bool {
+        self.shared.lock().0.resumed
+    }
+
     pub fn delay(&self) -> Duration {
         self.shared.lock().0.delay
     }
@@ -249,6 +260,11 @@ mod tests {
         assert_eq!(line.take_due(t + MS(1500)), Some(at(10_000, true)));
         assert_eq!(line.take_due(t + MS(1500)), None);
         assert_eq!(line.take_due(t + MS(2200)), Some(at(10_700, false)));
+        assert!(!line.resumed);
+        line.push(t + MS(5000), at(10_700, true));
+        assert!(line.resumed);
+        line.push(t + MS(6000), at(11_700, true));
+        assert!(!line.resumed);
     }
 
     #[test]

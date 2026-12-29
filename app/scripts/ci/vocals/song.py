@@ -107,7 +107,8 @@ def unpack(folder, log):
         whole = whole[start - min(min(pieces), start) :]
         whole.tofile(f"{folder}/{name}.f32")
         parts[name] = whole
-        print(f"{name}: {len(pieces)} pieces from {min(pieces)}, {len(whole) / 16000:.1f} s, loudest {np.abs(whole).max():.3f}")    size = min(len(parts["played"]), len(parts["sound"]))
+        print(f"{name}: {len(pieces)} pieces from {min(pieces)}, {len(whole) / 16000:.1f} s, loudest {np.abs(whole).max():.3f}")
+    size = min(len(parts["played"]), len(parts["sound"]))
     played, sound = (np.fft.rfft(parts[name][:size], 2 * size) for name in ("played", "sound"))
     late = np.fft.irfft(sound * played.conj())
     late = int(np.argmax(np.abs(late)))

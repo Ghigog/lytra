@@ -21,12 +21,12 @@ const RINGING: usize = 30;
 const LOOK: usize = 10;
 const LOOKS: usize = 300;
 const QUIETEST: f32 = 0.05;
-/// How much louder than the music that arrives a voice is.
-const ABOVE_MUSIC_DB: f32 = 5.0;
+/// A voice makes it louder than that. By little if the speakers are loud.
+const ABOVE_MUSIC_DB: f32 = 0.0;
 /// With this much, the music does not disturb.
-const CLEAR_DB: f32 = 10.0;
+const CLEAR_DB: f32 = 20.0;
 /// The canceller takes away more than this only where there is no voice.
-const LEFT_DB: f32 = -6.0;
+const LEFT_DB: f32 = -10.0;
 
 /// Powers during one step or more.
 #[derive(Debug, Clone, Copy, Default)]
@@ -171,11 +171,14 @@ mod tests {
             let sings = step % 400 >= 300;
             let played = sound(-20.0, &mut seed);
             let (own, noise) = (sound(voice, &mut seed), sound(room, &mut seed));
-            let heard: [f32; STEP] = std::array::from_fn(|i| {
-                let own = if sings { own[i] } else { 0.0 };
-                own + noise[i] + played[i] * 10f32.powf((music + 20.0) / 20.0)
-            });
-            state.listen(&played, &heard, &heard, 1.0);
+            let with = |music: f32| -> [f32; STEP] {
+                std::array::from_fn(|i| {
+                    let own = if sings { own[i] } else { 0.0 };
+                    own + noise[i] + played[i] * 10f32.powf((music + 20.0) / 20.0)
+                })
+            };
+            // The canceller leaves a little of the music.
+            state.listen(&played, &with(music), &with(music - 20.0), 1.0);
             if step > 400 && (10..90).contains(&(step % 100)) {
                 let found = usize::from(state.has_voice(step - SIDE));
                 *(if sings { &mut right } else { &mut wrong }) += found;
@@ -191,6 +194,7 @@ mod tests {
             (-45.0, -90.0, -65.0),
             (-35.0, -55.0, -65.0),
             (-35.0, -45.0, -70.0),
+            (-35.0, -35.0, -70.0),
         ] {
             let (right, wrong) = listen(voice, music, room);
             assert!(right > 95 && wrong < 3, "{voice} {music}: {right} {wrong}");

@@ -16,7 +16,7 @@ let mode = '';
 let timer = null;
 let shown = -1; // the current line on screen
 
-/** After a skip the sound takes a few seconds, so say so in place of the artist. */
+/** After a skip or a pause the sound takes a few seconds, so say so in place of the artist. */
 let startsAt = 0;
 let startTimer = null;
 function starting() {
@@ -26,7 +26,8 @@ function starting() {
 function countDown() {
   clearTimeout(startTimer);
   render();
-  if (starting()) startTimer = setTimeout(countDown, ((startsAt - performance.now()) % 1000) + 20);
+  // Also while it still plays: a pause may be on its way to the ears.
+  if (startsAt > performance.now()) startTimer = setTimeout(countDown, ((startsAt - performance.now()) % 1000) + 20);
 }
 
 const modeOf = () => {
@@ -185,7 +186,7 @@ const LAST_LINE_MS = 3500;
 function showRating({ title, score, pitch, sung, harmony }) {
   setText($('rating-score'), `${score}%`);
   setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
-  setText($('rating-detail'), `${title}: ${pitch}% in tune × ${sung}% sung${harmony ? ` + ${harmony}% harmony` : ''}`);
+  setText($('rating-detail'), `${title}: ${pitch}% in tune${harmony ? ` + ${harmony}% harmony` : ''}. You sang ${sung}% of it.`);
   lastScore = score;
   const left = mode === 'synced' && clock.playing ? lyrics.lines.at(-1).startMs + LAST_LINE_MS - clock.position() : 0;
   clearTimeout(ratingTimer);
