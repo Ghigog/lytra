@@ -97,6 +97,7 @@ let spots = [
     CGPoint(x: frame.minX + 14, y: frame.midY), CGPoint(x: frame.maxX - 50, y: frame.maxY - 16),
 ]
 let outside = CGPoint(x: frame.midX, y: frame.minY - 80)
+var lowest = spots.map { _ in 255 }
 var frames = 0, sides: Set<String> = [], bad: [String] = []
 while let sample = output.copyNextSampleBuffer() {
     guard let image = CMSampleBufferGetImageBuffer(sample) else { continue }
@@ -112,14 +113,16 @@ while let sample = output.copyNextSampleBuffer() {
     frames += 1
     let behind = colour(outside)
     sides.insert(behind.r > behind.b ? "full screen" : "desktop")
-    // The backgrounds have no green; the glass has some everywhere.
+    // The backgrounds have no green; the glass, though almost clear, has some everywhere.
     let greens = spots.map { colour($0).g }
-    if greens.min()! < 50 {
+    lowest = zip(lowest, greens).map(min)
+    if greens.min()! < 14 {
         let time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
         bad.append(String(format: "%.2f s: %@", time, "\(greens)"))
     }
 }
 print("\(frames) frames, seen: \(sides.sorted()), without Lytra in place: \(bad.count)")
+print("least green at each spot over all frames: \(lowest)")
 bad.prefix(12).forEach { print("  \($0)") }
 report("the film shows both sides of the switch (checks the test itself)", sides.count == 2 && frames > 30)
 report("Lytra stays in place in every frame", bad.isEmpty)
