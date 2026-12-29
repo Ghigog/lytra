@@ -34,6 +34,9 @@ const LONGEST: usize = 500;
 const FAINT_DB: f32 = 35.0;
 /// Echo cancelling works in steps of 10 ms.
 const STEP: usize = RATE / 100;
+/// The canceller only finds an echo that comes after the sound. The two devices'
+/// times are not exact, so it hears what was played this many samples early.
+const LEAD: i64 = 6 * STEP as i64;
 /// Larger jumps in the microphone's timeline start everything again.
 const JUMP: i64 = RATE as i64;
 
@@ -370,7 +373,7 @@ impl Scorer {
         let mut voice = Vec::with_capacity(waiting.len());
         for heard in steps {
             let played: [f32; STEP] = std::array::from_fn(|i| {
-                usize::try_from(position + i as i64 - played_from)
+                usize::try_from(position + LEAD + i as i64 - played_from)
                     .ok()
                     .and_then(|i| self.played_sound.get(i).copied())
                     .unwrap_or(0.0)
