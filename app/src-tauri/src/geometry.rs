@@ -50,6 +50,12 @@ pub struct Rect {
     pub height: f64,
 }
 
+impl Rect {
+    pub fn has_size(&self, (width, height): (f64, f64)) -> bool {
+        (width - self.width).abs() < 1.5 && (height - self.height).abs() < 1.5
+    }
+}
+
 /// Whether a point, measured from the window's top left, should take clicks
 /// instead of letting them through.
 pub fn takes_clicks(

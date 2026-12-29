@@ -13,7 +13,7 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification};
-use objc2_foundation::{NSArray, NSNotification, NSNumber};
+use objc2_foundation::{NSArray, NSNotification, NSNumber, NSRect as CGRect};
 
 const SKYLIGHT: &CStr = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
 /// Above every desktop and full-screen app, and below the lock screen. The
@@ -31,6 +31,7 @@ struct SkyLight {
     copy_spaces: unsafe extern "C" fn(Connection, c_int, &Ids) -> *mut Ids,
     add: unsafe extern "C" fn(Connection, &Ids, &Ids),
     remove: unsafe extern "C" fn(Connection, &Ids, &Ids),
+    bounds: unsafe extern "C" fn(Connection, u32, *mut CGRect) -> c_int,
 }
 
 struct OwnSpace {
@@ -51,6 +52,18 @@ pub fn keep(window_number: isize) {
             own.keep(window_number);
         }
     });
+}
+
+/// The size at which macOS shows the window. It should be what we asked for.
+pub fn shown_size(window_number: isize) -> Option<(f64, f64)> {
+    OWN_SPACE.with(|own| {
+        let own = own.get_or_init(OwnSpace::create).as_ref()?;
+        let mut rect = CGRect::default();
+        let number = u32::try_from(window_number).ok()?;
+        // SAFETY: checked when loaded, and `rect` outlives the call.
+        let error = unsafe { (own.skylight.bounds)(own.skylight.connection, number, &mut rect) };
+        (error == 0).then_some((rect.size.width, rect.size.height))
+    })
 }
 
 /// Calls `keep` after every switch, because macOS can put the window back on
@@ -119,6 +132,10 @@ impl OwnSpace {
             remove: function!(
                 c"CGSRemoveWindowsFromSpaces" as unsafe extern "C" fn(Connection, &Ids, &Ids)
             ),
+            bounds: function!(
+                c"CGSGetWindowBounds"
+                    as unsafe extern "C" fn(Connection, u32, *mut CGRect) -> c_int
+            ),
             connection: connect(),
         };
         // 1 makes a plain space, not one shown as a desktop in Mission Control.
@@ -138,6 +155,7 @@ impl OwnSpace {
             copy_spaces,
             add,
             remove,
+            ..
         } = self.skylight;
         let window = NSArray::from_retained_slice(&[NSNumber::new_isize(window_number)]);
         // SAFETY: checked when loaded; the copied array is ours to release.
