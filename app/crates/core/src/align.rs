@@ -17,7 +17,7 @@ pub const STEP_MS: u64 = 100;
 /// followed again.
 const WINDOW: usize = 1200;
 /// The largest shift.
-const FAR: i64 = 900;
+const FAR: i64 = 600;
 /// Shifts that are nearer to each other than this are the same.
 const SAME: i64 = 10;
 
@@ -25,15 +25,24 @@ const SAME: i64 = 10;
 const AROUND: std::ops::RangeInclusive<i64> = -8..=10;
 const INPUTS: usize = 21;
 /// For each step around, then how much louder it gets, then the constant.
-const BEGINS: [f32; INPUTS] = [0.0; INPUTS];
-const SINGS: [f32; INPUTS] = [0.0; INPUTS];
+const BEGINS: [f32; INPUTS] = [
+    0.244, 0.115, -0.382, 0.068, -0.153, -0.223, -1.359, -0.661, 1.762, 0.003, 0.945, 0.111, 0.373,
+    0.913, -0.470, 0.909, -0.242, 0.285, 0.233, 0.227, 0.232,
+];
+const SINGS: [f32; INPUTS] = [
+    0.955, 0.034, 0.105, 0.121, 0.089, 0.091, 0.149, 0.329, 0.268, 0.082, 0.085, 0.112, 0.089,
+    0.089, 0.086, 0.092, 0.099, 0.065, 0.890, -0.009, 3.745,
+];
 /// How much each says, as neighbouring moments are alike.
 const BEGINS_WEIGHT: f32 = 1.0;
 const SINGS_WEIGHT: f32 = 0.1;
 
 /// How much likelier the best place must be than any other, and than the one
 /// that is shown. As logarithms.
-const SURE: f32 = 9.0;
+const SURE: f32 = 12.0;
+/// The lyrics that are shown are mostly right, and otherwise not far off.
+const STAY: f32 = 5.0;
+const FARTHER: f32 = 0.005;
 /// Among places that are about as likely, the earlier in the list is taken.
 const ALIKE: f32 = 1.0;
 
@@ -44,6 +53,8 @@ pub struct Heard {
     levels: Vec<f32>,
     /// The latest value.
     end: usize,
+    /// What the comparison before this one found.
+    before: Option<Place>,
 }
 
 /// A better place for the lyrics.
@@ -131,13 +142,32 @@ impl Heard {
 
     /// Where the lyrics belong, if that is clear and not where they are now. The
     /// first version is the one that is shown if `shown` is set.
-    pub fn place(&self, versions: &[Vec<LyricLine>], shown: bool) -> Option<Place> {
+    /// Takes two comparisons in a row that agree.
+    pub fn place(&mut self, versions: &[Vec<LyricLine>], shown: bool) -> Option<Place> {
+        let place = self.compare(versions, shown);
+        let before = std::mem::replace(&mut self.before, place);
+        let agrees = |a: &Place, b: &Place| {
+            a.version == b.version && a.shift_ms.abs_diff(b.shift_ms) <= STEP_MS * SAME as u64
+        };
+        place.filter(|new| before.is_some_and(|old| agrees(&old, new)))
+    }
+
+    fn compare(&self, versions: &[Vec<LyricLine>], shown: bool) -> Option<Place> {
         let evidence = self.evidence()?;
         let spans: Vec<Vec<(i64, i64)>> = versions.iter().map(|v| steps(v)).collect();
         // For every version, how likely each shift is.
         let likely: Vec<Vec<f32>> = spans
             .iter()
-            .map(|spans| (-FAR..=FAR).map(|by| evidence.of(spans, by)).collect())
+            .enumerate()
+            .map(|(version, spans)| {
+                let right = |by: i64| shown && version == 0 && by.abs() <= SAME;
+                (-FAR..=FAR)
+                    .map(|by| {
+                        let bonus = if right(by) { STAY } else { 0.0 };
+                        evidence.of(spans, by) + bonus - FARTHER * by.abs() as f32
+                    })
+                    .collect()
+            })
             .collect();
         let peaks: Vec<(i64, f32)> = likely.iter().map(|l| peak(l, |_| true)).collect();
         let top = peaks.iter().map(|p| p.1).fold(f32::MIN, f32::max);
@@ -234,4 +264,88 @@ pub fn shifted(lines: &[LyricLine], shift_ms: i64) -> Vec<LyricLine> {
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STARTS: [u64; 12] = [20, 24, 29, 32, 45, 48, 53, 57, 70, 76, 79, 85];
+
+    fn lyrics(starts: &[u64]) -> Vec<LyricLine> {
+        let mut lines: Vec<LyricLine> = Vec::new();
+        for (i, start) in starts.iter().enumerate() {
+            let mut add = |ms: u64, text: &str| {
+                lines.push(LyricLine {
+                    start_ms: ms,
+                    text: text.into(),
+                    words: Vec::new(),
+                })
+            };
+            add(start * 1000, "paper boats");
+            if starts.get(i + 1).is_none_or(|next| next - start > 8) {
+                add(start * 1000 + 3000, "");
+            }
+        }
+        lines
+    }
+
+    /// Sings each line for a little over 2 seconds, `late` seconds late.
+    fn listen(
+        heard: &mut Heard,
+        starts: &[u64],
+        late: u64,
+        versions: &[Vec<LyricLine>],
+    ) -> Option<Place> {
+        let sings = |at: u64| {
+            let line = |s: &&u64| (0..23).contains(&(at as i64 - ((*s + late) * 10) as i64));
+            starts.iter().any(|s| line(&s))
+        };
+        let levels: Vec<f32> = (0..(late + 90) * 10)
+            .map(|at| {
+                if sings(at) {
+                    -20.0 - (at % 3) as f32
+                } else {
+                    -60.0
+                }
+            })
+            .collect();
+        let mut found = None;
+        for (i, piece) in levels.chunks(50).enumerate() {
+            heard.add(i as u64 * 5000, piece);
+            found = found.or(heard.place(versions, true));
+        }
+        found
+    }
+
+    #[test]
+    fn right_lyrics_stay() {
+        let versions = [lyrics(&STARTS)];
+        assert_eq!(listen(&mut Heard::default(), &STARTS, 0, &versions), None);
+        assert_eq!(listen(&mut Heard::default(), &[], 0, &versions), None);
+    }
+
+    #[test]
+    fn a_scene_before_the_music_moves_them() {
+        let versions = [lyrics(&STARTS)];
+        let place = listen(&mut Heard::default(), &STARTS, 23, &versions).unwrap();
+        assert_eq!(place.version, 0);
+        assert!(place.shift_ms.abs_diff(23_000) <= 300, "{place:?}");
+        let moved = shifted(&versions[0], place.shift_ms);
+        assert!(moved[0].start_ms.abs_diff(43_000) <= 300);
+        assert_eq!(shifted(&versions[0], -22_000)[0].start_ms, 2000);
+    }
+
+    #[test]
+    fn finds_the_version_that_is_sung() {
+        let other: Vec<u64> = STARTS
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s + 3 * i as u64)
+            .collect();
+        let versions = [lyrics(&other), lyrics(&STARTS)];
+        let place = listen(&mut Heard::default(), &STARTS, 5, &versions).unwrap();
+        assert_eq!(place.version, 1, "{place:?}");
+        assert!(place.shift_ms.abs_diff(5000) <= 300, "{place:?}");
+    }
 }

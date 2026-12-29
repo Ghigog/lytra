@@ -103,6 +103,8 @@ the microphone. Start the app with `--score` to turn it on at once.
   heard next to it does the echo canceller's result count, as it takes parts of a voice that follows the song for an echo.
 - `crates/score/src/room.rs` tells a voice from the room and from music that reaches the microphone. It learns both from the
   quietest moments. It works best in a quiet room with headphones.
+- The melody shows and counts only where the song has words. `core/src/parts.rs` tells that from timed lyrics. Without them it
+  shows all the time.
 - While the song is paused, the microphone is ignored and the pitch lines stand still.
 - `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
 - The score is how well the sung notes matched. What was not sung costs nothing; a rating only needs 15% of the song.
@@ -113,6 +115,14 @@ the microphone. Start the app with `--score` to turn it on at once.
 - It has been tuned with altered recordings of singers, not yet with people.
 
 `cargo run --release -p lytra-score --example score` scores recordings.
+
+**Lyrics for another version.** Some LRCLIB records have the length of one version and the times of another. `core/src/lrclib.rs`
+ignores times that go on after the song is over, and prefers those that last as long as the song. Videos may also have a scene
+before the music. So while vocal removal is on, `core/src/align.rs` compares when the voice is loud with every version of the
+lyrics at every shift, and moves the lyrics once that is clear, often within a minute. It has nothing to go by without vocal
+removal, and one shift cannot follow a song that was cut in the middle until the part before the cut is 2 minutes ago.
+`crates/core/model/fit.py` made the model from real songs, and `cargo run --release -p lytra-core --example align` tries it.
+`cargo run -p lytra-core --example lyrics -- <artist> <title> <seconds>` shows what the lyrics service has.
 
 **Skipping.** Sound is heard seconds after the player plays it. When the person changes the song or jumps, `crates/core/src/delay.rs`
 notices, the helper drops the sound that is still on its way, and the new song shows at once with a countdown until it is heard.
