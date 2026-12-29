@@ -1,0 +1,29 @@
+name: Resize probe
+# Temporary: finds out what makes macOS show the window at its old size.
+on:
+  pull_request:
+    paths: [".github/workflows/resize-probe.yml"]
+permissions: { contents: read }
+concurrency: { group: "resize-probe-${{ github.ref }}", cancel-in-progress: true }
+defaults: { run: { working-directory: app } }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-26, macos-15] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: app }
+      - run: scripts/build-mac-adapter.sh
+      - run: mkdir -p src-tauri/resources/mac && touch src-tauri/resources/mac/lytra-vocals && cargo build --release --locked -p lytra --features tauri/custom-protocol
+      - run: |
+          sw_vers
+          swiftc -O scripts/ci/squish.swift -o /tmp/squish
+          for space in keep off leave; do
+            [ $space = leave ] && value= || value=$space
+            echo "=== $space"; mkdir -p /tmp/$space
+            LYTRA_SPACE=$value target/release/lytra --sample > /tmp/$space/log 2>&1 & pid=$!; sleep 6
+            /tmp/squish $pid /tmp/$space || true
+            kill $pid; echo "--- log: $(grep -c 'but shown as' /tmp/$space/log) stale"; head -20 /tmp/$space/log
+          done

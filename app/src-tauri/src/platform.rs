@@ -55,6 +55,24 @@ mod imp {
         }
     }
 
+    /// Around a change of size.
+    pub fn resizing(window: &WebviewWindow, on: bool) {
+        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+            let number = panel.as_panel().windowNumber();
+            if on {
+                mac_space::leave(number);
+            } else {
+                mac_space::come_back(number);
+            }
+        }
+    }
+
+    /// The size at which the system shows the window, if it can be told apart.
+    pub fn shown_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+        let panel = window.app_handle().get_webview_panel(window.label()).ok()?;
+        mac_space::shown_size(panel.as_panel().windowNumber())
+    }
+
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         match window.app_handle().get_webview_panel(window.label()) {
             Ok(panel) => {
@@ -114,6 +132,12 @@ mod imp {
     pub fn settle(_window: &WebviewWindow) {}
 
     pub fn moved(_window: &WebviewWindow) {}
+
+    pub fn resizing(_window: &WebviewWindow, _on: bool) {}
+
+    pub fn shown_size(_window: &WebviewWindow) -> Option<(f64, f64)> {
+        None
+    }
 
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         window.show()

@@ -88,6 +88,40 @@ func outAndBack(_ name: String, _ from: CGPoint, _ to: CGSize, step: Double) {
           "\(name): went from \(w.min()!)x\(h.min()!) to \(w.max()!)x\(h.max()!)")
     look(name)
 }
+/// Drags an edge to several places, waits at each, and checks that the size macOS
+/// shows is what the cursor asked for. That can go wrong while the app is content.
+func follows(_ name: String, _ from: CGPoint, _ stops: [CGSize], _ grow: (CGSize) -> CGSize) {
+    let start = lytraWindow()!.1
+    post(.mouseMoved, from); wait(0.5); post(.leftMouseDown, from); wait(0.1)
+    var last = CGSize.zero, off: CGFloat = 0
+    for to in stops {
+        for i in 1...40 {
+            let t = CGFloat(i) / 40
+            post(.leftMouseDragged, CGPoint(x: from.x + last.width + (to.width - last.width) * t, y: from.y + last.height + (to.height - last.height) * t))
+            wait(0.012)
+        }
+        last = to; wait(0.4)
+        let now = lytraWindow()?.1 ?? .zero, more = grow(to)
+        off = max(off, abs(now.width - max(420, start.width + more.width)), abs(now.height - max(120, start.height + more.height)))
+        look("\(name)-held")
+    }
+    post(.leftMouseUp, CGPoint(x: from.x + last.width, y: from.y + last.height)); wait(1)
+    check(off < 4, "\(name): follows the cursor, off by \(off) at most")
+    look(name)
+}
+/// As in a recording from a real Mac: to the top left of the screen, then the right edge.
+func likeTheRecording(_ round: Int) {
+    let f = lytraWindow()!.1
+    drag(bead(), [CGSize(width: 24 - f.minX, height: 40 - f.minY)], step: 0.02)
+    look("\(round)-top-left")
+    let g = lytraWindow()!.1
+    follows("\(round)-right-edge", CGPoint(x: g.maxX - 5, y: g.midY), [CGSize(width: 60, height: 0), CGSize(width: -300, height: 10), CGSize(width: 150, height: 0), .zero]) { CGSize(width: $0.width, height: 0) }
+    follows("\(round)-corner", CGPoint(x: g.maxX - 5, y: g.maxY - 5), [CGSize(width: -200, height: 120), CGSize(width: 100, height: 60), .zero]) { $0 }
+    follows("\(round)-bottom", CGPoint(x: g.midX, y: g.maxY - 5), [CGSize(width: 0, height: 200), .zero]) { CGSize(width: 0, height: $0.height) }
+}
+for round in 1...3 { likeTheRecording(round) }
+drag(bead(), [CGSize(width: before.minX - lytraWindow()!.1.minX, height: before.minY - lytraWindow()!.1.minY)], step: 0.02)
+
 outAndBack("4-beside-dot", beside(), CGSize(width: 0, height: 90), step: 0.016)
 outAndBack("5-below-dot", below(), CGSize(width: 90, height: 0), step: 0.004)
 outAndBack("6-tiny", beside(), CGSize(width: 0, height: 600), step: 0.004)

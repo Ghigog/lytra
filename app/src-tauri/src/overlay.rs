@@ -70,13 +70,14 @@ const PAGE_TRIES: u32 = 5;
 
 impl Page {
     /// Returns the size to give the window, if the page has to be woken up.
-    fn check(&mut self, window: Rect, now: Instant) -> Option<Rect> {
+    /// `shown` is the size at which the system shows the window, if known.
+    fn check(&mut self, window: Rect, shown: Option<(f64, f64)>, now: Instant) -> Option<Rect> {
         if let Some(right) = self.nudged.take() {
             self.wrong_since = None;
             return Some(right);
         }
         let (width, height) = self.size?;
-        if (width - window.width).abs() < 1.5 && (height - window.height).abs() < 1.5 {
+        if window.has_size((width, height)) && shown.is_none_or(|shown| window.has_size(shown)) {
             self.wrong_since = None;
             self.tries = 0;
             return None;
@@ -87,7 +88,7 @@ impl Page {
         }
         self.tries += 1;
         eprintln!(
-            "lytra: the page is {width}x{height} in a window of {}x{}, correcting",
+            "lytra: the page is {width}x{height} in a window of {}x{}, shown as {shown:?}, correcting",
             window.width, window.height
         );
         self.nudged = Some(window);
@@ -194,6 +195,7 @@ fn check(app: &AppHandle) -> bool {
     let Some(rect) = window_rect(&window) else {
         return false;
     };
+    let shown = platform::shown_size(&window);
     let mut inner = overlay.lock();
     let now = Instant::now();
     if inner.moving_until.is_some() {
@@ -208,10 +210,17 @@ fn check(app: &AppHandle) -> bool {
         }
     }
     if inner.resize.is_none() {
-        if let Some(size) = inner.page.check(rect, now) {
+        if let Some(size) = inner.page.check(rect, shown, now) {
             // The window's own events may need the lock.
+            let first = inner.page.nudged.is_some();
             drop(inner);
+            if first {
+                platform::resizing(&window, true);
+            }
             let _ = platform::set_frame(&window, rect, size);
+            if !first {
+                platform::resizing(&window, false);
+            }
             return true;
         }
     }
@@ -271,6 +280,7 @@ pub fn resize_begin(window: WebviewWindow, overlay: State<'_, Overlay>, edge: Ed
         let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
         (size.width, size.height)
     });
+    platform::resizing(&window, true);
     overlay.lock().resize = match (window_rect(&window), platform::cursor(&window), largest) {
         (Some(start), Some(cursor), Some(largest)) => Some(Resize {
             edge,
@@ -315,7 +325,17 @@ fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::
             resize.largest,
         )
     };
-    match window_rect(window) {
+    let now = window_rect(window);
+    // The last step was some time ago, so by now the system should show it.
+    if let (Some(now), Some(shown)) = (now, platform::shown_size(window)) {
+        if !now.has_size(shown) {
+            eprintln!(
+                "lytra: resized to {}x{} but shown as {shown:?}",
+                now.width, now.height
+            );
+        }
+    }
+    match now {
         Some(now) if now != next => platform::set_frame(window, now, next),
         _ => Ok(()),
     }
@@ -331,6 +351,7 @@ pub fn page_size(overlay: State<'_, Overlay>, width: f64, height: f64) {
 pub fn resize_end(window: WebviewWindow, overlay: State<'_, Overlay>) {
     let _ = follow_edge(&window, &overlay, true);
     overlay.lock().resize = None;
+    platform::resizing(&window, false);
 }
 
 #[cfg(test)]
@@ -348,22 +369,26 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let mut page = Page::default();
-        assert_eq!(page.check(window, at(0)), None);
+        assert_eq!(page.check(window, None, at(0)), None);
         page.size = Some((800.0, 180.0));
-        assert_eq!(page.check(window, at(0)), None);
+        assert_eq!(page.check(window, None, at(0)), None);
         // A page that is only a little late is left alone.
         page.size = Some((800.0, 120.0));
-        assert_eq!(page.check(window, at(100)), None);
-        let taller = page.check(window, at(400)).expect("a nudge");
+        assert_eq!(page.check(window, None, at(100)), None);
+        let taller = page.check(window, None, at(400)).expect("a nudge");
         assert_eq!((taller.width, taller.height), (800.0, 182.0));
-        assert_eq!(page.check(taller, at(430)), Some(window));
+        assert_eq!(page.check(taller, None, at(430)), Some(window));
         // It does not go on forever if nothing helps.
         let nudges = (1..100)
-            .filter(|n| page.check(window, at(500 + n * 300)).is_some())
+            .filter(|n| page.check(window, None, at(500 + n * 300)).is_some())
             .count();
         assert!(nudges <= 2 * PAGE_TRIES as usize, "{nudges}");
         page.size = Some((800.0, 180.0));
-        assert_eq!(page.check(window, at(90_000)), None);
+        assert_eq!(page.check(window, None, at(90_000)), None);
         assert_eq!(page.tries, 0);
+        // The same when the system goes on showing the old size.
+        let shown = Some((700.0, 180.0));
+        assert_eq!(page.check(window, shown, at(91_000)), None);
+        assert!(page.check(window, shown, at(91_300)).is_some());
     }
 }
