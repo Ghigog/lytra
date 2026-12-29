@@ -1,21 +1,27 @@
-/* Clear liquid glass after the logo: pale water, blue, aqua and violet light.
-   What is behind shows through, and the window cannot blur it. So the text
-   carries its own light around it, to read over busy pages and over black. */
+/* A clear pane of glass after the logo: shiny edges, almost nothing in between.
+   What is behind shows through and can be any colour, so the text is white with
+   a thin dark outline, like subtitles, which reads over both black and white. */
 
 :root {
-  --ink: #0a2444;
-  --ink-soft: #223a5c;
-  --unsung: #3d587c;
-  --sung: #1a0f8f;
-  /* Repeated on purpose: one soft shadow is too thin to cover text behind it. */
-  --halo: 0 0 2px #fff, 0 0 4px #fff, 0 0 4px #fff, 0 0 7px #fff, 0 0 7px #fff, 0 0 12px rgb(255 255 255 / .9);
-  --glow: 12px; /* room for the halo wherever text is clipped */
+  --ink: #fff;
+  --ink-soft: #e9f3fd;
+  --unsung: #fff;
+  --sung: #5fdcff;
+  --edge: #0b2545; /* the outline */
+  --glow: 12px; /* room for the outline wherever text is clipped */
   --lyric: clamp(16px, min(14.5vh, 4.3vw), 46px);
   font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display",
     "Helvetica Neue", "Noto Sans", sans-serif;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* Drawn behind the letters, so it does not make them thinner. */
+#meta, .line, #plain-text, #notice, #help {
+  -webkit-text-stroke: .11em var(--edge);
+  paint-order: stroke fill;
+  stroke-linejoin: round;
+}
 
 html, body {
   width: 100%;
@@ -42,10 +48,9 @@ html, body {
   isolation: isolate;
   overflow: hidden;
   background:
-    radial-gradient(60% 90% at 4% 108%, rgb(72 214 224 / .34), transparent 70%),
-    radial-gradient(50% 80% at 96% 112%, rgb(150 120 255 / .28), transparent 70%),
-    radial-gradient(45% 70% at 78% -20%, rgb(80 170 255 / .20), transparent 70%),
-    linear-gradient(172deg, rgb(249 254 255 / .34), rgb(229 245 254 / .40) 52%, rgb(216 238 253 / .42));
+    radial-gradient(60% 90% at 4% 112%, rgb(72 214 224 / .16), transparent 70%),
+    radial-gradient(50% 80% at 96% 116%, rgb(150 120 255 / .14), transparent 70%),
+    linear-gradient(172deg, rgb(235 248 255 / .07), rgb(200 228 250 / .09));
   box-shadow: 0 2px 5px rgb(4 22 48 / .34), 0 0 1px rgb(4 22 48 / .5);
 }
 
@@ -75,7 +80,7 @@ html, body {
   top: 3px;
   height: 44%;
   border-radius: clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 50% 50% / clamp(18px, 12vh, 32px) clamp(18px, 12vh, 32px) 36% 36%;
-  background: linear-gradient(rgb(255 255 255 / .42), rgb(255 255 255 / .04));
+  background: linear-gradient(rgb(255 255 255 / .2), rgb(255 255 255 / .02));
 }
 
 /* ---- song ---- */
@@ -94,7 +99,7 @@ html, body {
   filter: saturate(1.6) contrast(1.15) drop-shadow(0 1px 1px rgb(10 50 100 / .5));
 }
 
-#meta { min-width: 0; flex: 0 1 auto; text-shadow: var(--halo); }
+#meta { min-width: 0; flex: 0 1 auto; }
 #title, #artist { text-align: left; padding: 0 var(--glow); margin: 0 calc(-1 * var(--glow)); } /* right-to-left names stay beside the mark */
 
 #title {
@@ -164,7 +169,6 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
   letter-spacing: -.008em;
   color: var(--ink-soft);
   text-align: start;
-  text-shadow: var(--halo);
   overflow-wrap: anywhere;
   transform-origin: 0 0;
   transition: transform .42s cubic-bezier(.22, .8, .25, 1), opacity .42s ease;
@@ -211,14 +215,13 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  text-shadow: var(--halo);
   transition: transform .8s ease-in-out;
 }
 
 /* ---- messages ---- */
 
 #stage > :is(#notice, #help, #plain) { inset: 0 calc(-1 * var(--glow)); padding: 0 var(--glow); }
-#notice, #help { text-shadow: var(--halo); overflow: hidden; overflow-wrap: anywhere; }
+#notice, #help { overflow: hidden; overflow-wrap: anywhere; }
 #notice-head { font-size: calc(var(--lyric) * .8); font-weight: 700; line-height: 1.25; }
 #notice-detail {
   margin-top: .25em;
@@ -319,7 +322,7 @@ body.resizing #edges::before {
 /* ---- preferences ---- */
 
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
-  :root { --ink: #000; --ink-soft: #14213a; --unsung: #3a4658; --sung: #1500a8; --halo: none; }
+  :root { --ink: #000; --ink-soft: #14213a; --unsung: #3a4658; --sung: #1500a8; --edge: transparent; }
   #glass { background: #fff; }
   #glass::before, #stage::before { display: none; }
   #glass::after { border: 2px solid #000; box-shadow: none; }
