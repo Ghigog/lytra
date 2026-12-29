@@ -97,8 +97,11 @@ the microphone. Start the app with `--score` to turn it on at once.
 - While it is on, the sound waits another 2 seconds, so that the melody can be shown before it is heard (`melodyAhead` in
   `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. The singer's own pitch is
   known about 0.3 seconds late.
-- The microphone's sound is made louder, and the echo canceller is set to spare the voice, as people sing quietly far from a Mac.
-  A second, strict one tells whether anyone sings at all, so that music from the speakers does not count.
+- The microphone's sound is made louder and used as it is wherever the voice is well above the music. Only when the speakers are
+  about as loud does the echo canceller's result count, as it takes parts of a voice that follows the song for an echo.
+- `crates/score/src/room.rs` tells a voice from the room and from music that reaches the microphone. It learns both from the
+  quietest moments. It works best in a quiet room with headphones.
+- While the song is paused, the microphone is ignored and the pitch lines stand still.
 - `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
 - The score is how well the sung notes matched, times how much of the song was sung. Four fifths counts as all of it.
 - `crates/score/src/harmony.rs` works out the song's key from the melody. A phrase that is sung a third above or below it, in that

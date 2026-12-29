@@ -75,6 +75,8 @@ struct State {
     /// Exists while scoring is on.
     scorer: Option<Scorer>,
     song: Option<(NowPlaying, Instant)>,
+    /// Whether the rating of this song was sent, as another one is on its way.
+    ending: bool,
     load: Load,
     view: View,
 }
@@ -88,6 +90,28 @@ impl State {
                 0
             };
             song.position_ms + since
+        })
+    }
+
+    /// Paused, or nothing is heard yet. Without a song it is not known.
+    fn paused(&self) -> bool {
+        self.song.as_ref().is_some_and(|(song, _)| !song.playing)
+    }
+
+    /// The player is at `event` already, which is heard later. Returns the
+    /// rating if that is another song, so that it shows before that one begins.
+    fn coming(&mut self, event: &SourceEvent) -> Option<Result> {
+        let (SourceEvent::NowPlaying(next), Some((song, _))) = (event, &self.song) else {
+            return None;
+        };
+        if self.ending || (&next.title, &next.artist) == (&song.title, &song.artist) {
+            return None;
+        }
+        let rating = self.scorer.as_ref()?.rating();
+        self.ending = true;
+        Some(Result {
+            title: song.title.clone(),
+            rating: rating.filter(|r| r.sung >= LEAST_SUNG)?,
         })
     }
 
@@ -113,6 +137,7 @@ impl State {
             }
         }
         let rating = scorer.finish();
+        self.ending = false;
         self.view.score = None;
         self.view.hint = None;
         Some(Result {
@@ -212,6 +237,13 @@ pub fn follow(app: &AppHandle, event: &SourceEvent) {
     }
 }
 
+/// The player went on, and it will be heard after the delay.
+pub fn coming(app: &AppHandle, event: &SourceEvent) {
+    if let Some(result) = app.state::<Singing>().inner().lock().coming(event) {
+        let _ = app.emit("rating", result);
+    }
+}
+
 /// The person skipped, so nothing is heard for a while.
 pub fn skip(app: &AppHandle, silence: Duration) {
     let mut state = app.state::<Singing>().inner().lock();
@@ -226,6 +258,7 @@ pub fn hear(app: &AppHandle, sound: Sound) {
     let status = {
         let mut state = app.state::<Singing>().inner().lock();
         let song_ms = state.song_ms();
+        let paused = state.paused();
         let state = &mut *state;
         let began = Instant::now();
         let Some(scorer) = &mut state.scorer else {
@@ -242,7 +275,11 @@ pub fn hear(app: &AppHandle, sound: Sound) {
                 let _ = app.emit("melody", scorer.melody());
                 return;
             }
-            Sound::Singer { at, sound } => {
+            Sound::Singer { at, mut sound } => {
+                if paused {
+                    // The time goes on, but nobody is listened to.
+                    sound.fill(0.0);
+                }
                 let hint = scorer.microphone(at, &sound, song_ms);
                 state.load.add(began.elapsed());
                 let _ = app.emit("melody", scorer.melody());
@@ -291,8 +328,10 @@ mod tests {
             ..State::default()
         };
         for event in [song("a", 0), song("a", 190_000), song("a", 0), song("b", 0)] {
+            assert!(state.coming(&event).is_none());
             assert!(state.follow(&event).is_none());
         }
+        assert!(state.paused() && !state.ending);
         assert_eq!(state.song_ms(), 0);
         assert!(state.follow(&SourceEvent::Idle).is_none());
         assert!(state.song.is_none());

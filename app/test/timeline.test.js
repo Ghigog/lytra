@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createClock, lineIndexAt, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
+import { createClock, lineIndexAt, lineToShow, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
 
 const lines = [{ startMs: 1000 }, { startMs: 3000 }, { startMs: 7000 }];
 
@@ -10,6 +10,17 @@ test('current line', () => {
   assert.equal(lineIndexAt(lines, 6999), 1);
   assert.equal(lineIndexAt(lines, 99999), 2);
   assert.equal(lineIndexAt([], 5), -1);
+});
+
+test('lines come a little early, but not into the words before', () => {
+  assert.equal(lineToShow(lines, 640), -1);
+  assert.equal(lineToShow(lines, 650), 0);
+  assert.equal(lineToShow(lines, 2650), 1);
+  assert.equal(lineToShow(lines, 99999), 2);
+  assert.equal(lineToShow([], 5), -1);
+  const sung = [{ startMs: 0, words: [{ startMs: 0, endMs: 900 }] }, { startMs: 1000 }];
+  assert.equal(lineToShow(sung, 899), 0);
+  assert.equal(lineToShow(sung, 900), 1);
 });
 
 test('word progress', () => {

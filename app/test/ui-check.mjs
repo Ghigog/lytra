@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { sampleLines, sampleSong, timedLine } from '../ui/sample.js';
-import { lineIndexAt } from '../ui/timeline.js';
+import { lineToShow } from '../ui/timeline.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = fileURLToPath(new URL('../ui', import.meta.url));
@@ -156,7 +156,7 @@ await check('playing demo states have no console errors', async () => {
 await check('the current line is right at several times', async () => {
   for (const t of [0, 900, 4599, 4600, 13000, 25000, 39000]) {
     const page = await open(`?state=synced&paused&t=${t}`);
-    const index = lineIndexAt(sampleLines, t);
+    const index = lineToShow(sampleLines, t);
     assert.equal(await currentLine(page), index < 0 ? null : sampleLines[index].text, `at ${t}`);
     await page.close();
   }
@@ -194,7 +194,7 @@ await check('playing: fill keeps time, lines advance, jitter ignored, seeks and 
   for (const position of [29000, 5200]) {
     sent = await emit(page, 'song', song(position));
     await page.waitForTimeout(250);
-    assert.equal(await currentLine(page), sampleLines[lineIndexAt(sampleLines, position)].text);
+    assert.equal(await currentLine(page), sampleLines[lineToShow(sampleLines, position)].text);
     await expectFrom(position, sent);
   }
 
@@ -407,6 +407,18 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
     return data.some((v) => v);
   });
   assert.equal(ahead, false);
+  // While the song is paused, the line stands still.
+  const half = points.map(([t, p]) => [t, t < 10 ? p : null]);
+  await emit(page, 'melody', { restart: true, now: 10, original: half, singer: [] });
+  const look = () => page.locator('#melody').evaluate((c) => c.toDataURL());
+  await page.waitForTimeout(100);
+  const still = await look();
+  await page.waitForTimeout(400);
+  assert.equal(await look(), still);
+  await emit(page, 'song', song(9000));
+  await page.waitForTimeout(400);
+  assert.notEqual(await look(), still);
+  await emit(page, 'song', song(9400, { playing: false }));
   await page.clock.install();
   await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
   assert.equal(await page.locator('#rating').isVisible(), true);
@@ -415,7 +427,21 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung');
   await emit(page, 'rating', { title: 'Tide', score: 92, pitch: 91, sung: 94, harmony: 6 });
   assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung + 6% harmony');
-  await page.clock.fastForward(9000);
+  // It covers the lyrics only until something plays.
+  await emit(page, 'singing', { on: true, score: null, hint: null });
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '92% Last song');
+  await page.clock.fastForward(5000);
+  assert.equal(await page.locator('#rating').isVisible(), true);
+  await emit(page, 'song', song(9000));
+  assert.equal(await page.locator('#rating').isVisible(), false);
+  // A rating that comes before the end waits for the last line.
+  const last = sampleLines.at(-1).startMs;
+  await emit(page, 'song', song(last + 500));
+  await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
+  assert.equal(await page.locator('#rating').isVisible(), false);
+  await page.clock.fastForward(4000);
+  assert.equal(await page.locator('#rating').isVisible(), true);
+  await emit(page, 'song', { ...song(0), title: 'Another' });
   assert.equal(await page.locator('#rating').isVisible(), false);
   assert.equal(await page.locator('#lines').isVisible(), true);
   await emit(page, 'singing', { on: false, score: null, hint: null });

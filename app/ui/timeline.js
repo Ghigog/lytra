@@ -20,6 +20,22 @@ export function lineIndexAt(lines, t) {
   return found;
 }
 
+/** Lines come this much early: they take a moment to move, and a singer to read them. */
+export const LEAD_MS = 350;
+
+/** When to show line `i`: a little early, but not before the last word of the one before is sung. */
+export function lineDue(lines, i) {
+  const { startMs } = lines[i];
+  const before = lines[i - 1]?.words?.at(-1)?.endMs ?? 0;
+  return Math.min(startMs, Math.max(startMs - LEAD_MS, before));
+}
+
+/** Index of the line to show at `t`, or -1 before the first. */
+export function lineToShow(lines, t) {
+  const next = lineIndexAt(lines, t) + 1;
+  return next < lines.length && lineDue(lines, next) <= t ? next : next - 1;
+}
+
 /** How much of a word has been sung at `t`, 0 to 1. */
 export function wordFraction(word, t) {
   if (t <= word.startMs) return 0;

@@ -1,5 +1,5 @@
 import { connect } from './bridge.js';
-import { createClock, lineIndexAt } from './timeline.js';
+import { createClock, lineDue, lineToShow } from './timeline.js';
 import { createLyricsView } from './lyrics-view.js';
 import { setupHandle } from './handle.js';
 import { createMelody } from './melody.js';
@@ -115,12 +115,11 @@ function tick(retime = false, moved = false) {
   const position = clock.position();
   let wait = null;
   if (mode === 'synced') {
-    const index = lineIndexAt(lyrics.lines, position);
+    const index = lineToShow(lyrics.lines, position);
     // A small correction just after a line change does not go back a line.
     if (moved || index > shown) shown = index;
     view.show(shown, position, clock.playing, retime);
-    const next = lyrics.lines[shown + 1]?.startMs ?? null;
-    if (next !== null) wait = Math.max(4, next - position);
+    if (shown + 1 < lyrics.lines.length) wait = Math.max(4, lineDue(lyrics.lines, shown + 1) - position);
   } else if (mode === 'plain') {
     scrollPlain(position);
     wait = 2000;
@@ -155,12 +154,14 @@ const hints = {
   quiet: '',
 };
 
+let lastScore = null; // of the song before, until this one has one
 function showSinging({ on, score, hint }) {
   const node = $('singing');
   node.hidden = !on;
   node.dataset.hint = hint ?? '';
-  setText(node.firstElementChild, score == null ? '–%' : `${score}%`);
-  setText(node.lastElementChild, hints[hint] || (score == null ? 'Sing along' : ''));
+  if (score != null || !on) lastScore = null;
+  setText(node.firstElementChild, `${score ?? lastScore ?? '–'}%`);
+  setText(node.lastElementChild, hints[hint] || (score != null ? '' : lastScore != null ? 'Last song' : 'Sing along'));
   fitSong();
   if (!on) melody.clear();
   makeRoom();
@@ -177,14 +178,25 @@ function makeRoom() {
 const verdicts = [[90, 'Superstar!'], [75, 'Great singing'], [55, 'Nice one'], [35, 'Getting there'], [0, 'Keep practising']];
 let ratingTimer = null;
 
-/** Covers the start of the next song for a moment. */
+/** A last line gets this long before the rating covers it. */
+const LAST_LINE_MS = 3500;
+
+/** Covers the lyrics at the end of a song, until something plays again. */
 function showRating({ title, score, pitch, sung, harmony }) {
   setText($('rating-score'), `${score}%`);
   setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
   setText($('rating-detail'), `${title}: ${pitch}% in tune × ${sung}% sung${harmony ? ` + ${harmony}% harmony` : ''}`);
-  document.body.classList.add('rated');
+  lastScore = score;
+  const left = mode === 'synced' && clock.playing ? lyrics.lines.at(-1).startMs + LAST_LINE_MS - clock.position() : 0;
   clearTimeout(ratingTimer);
-  ratingTimer = setTimeout(() => document.body.classList.remove('rated'), 8000);
+  ratingTimer = setTimeout(() => {
+    document.body.classList.add('rated');
+    ratingTimer = setTimeout(hideRating, 15000);
+  }, Math.max(0, left));
+}
+function hideRating() {
+  clearTimeout(ratingTimer);
+  document.body.classList.remove('rated');
 }
 
 function onEvent(name, payload) {
@@ -208,6 +220,8 @@ function onEvent(name, payload) {
     let change = 'steady';
     if (payload.kind === 'nowPlaying') change = clock.update(payload);
     else clock.reset();
+    melody.hold(payload.kind === 'nowPlaying' && !payload.playing);
+    if (payload.playing && ['new', 'play', 'seek'].includes(change)) hideRating();
     render(change !== 'steady', !['steady', 'nudge', 'play', 'pause'].includes(change));
   } else if (name === 'lyrics') {
     const key = JSON.stringify(payload);

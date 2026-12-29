@@ -9,6 +9,7 @@ mod melody;
 mod notes;
 pub mod pitch;
 mod rating;
+mod room;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use notes::Note;
 use pitch::{Detector, Frame, PitchStream, HOP, RATE};
 pub use rating::{Hint, Rating};
 use rating::{Sung, REACH, SLACK};
+use room::Room;
 
 /// Notes shorter than this are ornaments that nobody can be expected to hit.
 const SHORTEST: usize = 8;
@@ -34,10 +36,8 @@ const LONGEST: usize = 500;
 const FAINT_DB: f32 = 35.0;
 /// Echo cancelling works in steps of 10 ms.
 const STEP: usize = RATE / 100;
-/// How many of them tell whether someone is singing.
-const PRESENT: usize = 100;
-/// Speakers alone leave about 50 dB less than was heard, and a singer about 8.
-const PRESENT_DB: f32 = -22.0;
+/// How fast the sound changes between with and without the canceller, per sample.
+const BLEND: f32 = 0.005;
 /// The canceller only finds an echo that comes after the sound. The two devices'
 /// times are not exact, so it hears what was played this many samples early.
 const LEAD: i64 = 6 * STEP as i64;
@@ -102,10 +102,13 @@ struct Singer {
     gain: f32,
     stream: PitchStream,
     canceller: AudioProcessing,
-    /// Leaves nothing of the speakers' sound, so what is left is a person.
-    strict: AudioProcessing,
-    /// Of each recent `STEP`, what was heard and what `strict` left of it.
-    energy: VecDeque<(f32, f32)>,
+    /// How much of the microphone's sound goes around the canceller, between 0
+    /// and 1. The canceller takes a voice that follows the song for an echo of
+    /// it, so it is only for speakers that are about as loud as the voice.
+    clear: f32,
+    /// Frames with a voice since the song began, and how many of them were clear.
+    voiced: (usize, usize),
+    room: Room,
     /// Less than one `STEP`.
     waiting: Vec<f32>,
     /// Pitch of each frame, not a number where nobody sings.
@@ -275,37 +278,30 @@ fn cancel(canceller: &mut AudioProcessing, played: &[f32], heard: &[f32]) -> [f3
 }
 
 impl Singer {
-    /// Whether someone is there, and not only the speakers.
-    fn present(&self) -> bool {
-        let sum = |f: fn(&(f32, f32)) -> f32| self.energy.iter().map(f).sum::<f32>();
-        let db = 10.0 * (sum(|e| e.1) / sum(|e| e.0).max(1e-12)).max(1e-9).log10();
-        db > PRESENT_DB
-    }
-
     fn new(detector: &Arc<Detector>) -> Self {
         Self {
             track: Track::default(),
             gain: 12.0,
             stream: PitchStream::new(detector.clone()),
             canceller: canceller(gentle()),
-            strict: canceller(EchoCanceller3Config::default()),
-            energy: VecDeque::new(),
+            clear: 1.0,
+            voiced: (0, 0),
+            room: Room::default(),
             waiting: Vec::new(),
             frames: Vec::new(),
             line: Line::new(2),
         }
     }
 
-    /// Takes what the speakers played out of what the microphone heard.
-    fn cancel(&mut self, played: &[f32], heard: &[f32]) -> [f32; STEP] {
-        let voice = cancel(&mut self.canceller, played, heard);
-        let certain = cancel(&mut self.strict, played, heard);
-        let energy = |sound: &[f32]| sound.iter().map(|v| v * v).sum::<f32>();
-        self.energy.push_back((energy(heard), energy(&certain)));
-        if self.energy.len() > PRESENT {
-            self.energy.pop_front();
-        }
-        voice
+    /// The voice, with as little changed as possible.
+    fn voice(&mut self, played: &[f32], heard: &[f32]) -> [f32; STEP] {
+        let left = cancel(&mut self.canceller, played, heard);
+        self.room.listen(played, heard, &left, self.gain);
+        let wanted = f32::from(u8::from(self.room.is_clear()));
+        std::array::from_fn(|i| {
+            self.clear += (wanted - self.clear) * BLEND;
+            left[i] + self.clear * (heard[i] - left[i])
+        })
     }
 }
 
@@ -411,24 +407,31 @@ impl Scorer {
                     .and_then(|i| self.played_sound.get(i).copied())
                     .unwrap_or(0.0)
             });
-            voice.extend(self.singer.cancel(&played, heard));
+            voice.extend(self.singer.voice(&played, heard));
             position += STEP as i64;
         }
         self.singer.waiting = rest.to_vec();
-        let present = self.singer.present();
         let frames = self.singer.stream.push(&voice);
-        let pitches = frames
-            .iter()
-            .map(|f| (present && f.confidence >= 0.5).then_some(f.pitch));
+        let first = self.singer.frames.len();
+        let pitches: Vec<Option<f32>> = (first..)
+            .zip(&frames)
+            .map(|(n, f)| {
+                let there = f.confidence >= 0.5 && self.singer.room.has_voice(n * HOP / STEP);
+                there.then_some(f.pitch)
+            })
+            .collect();
+        let voiced = pitches.iter().flatten().count();
+        self.singer.voiced.0 += voiced;
+        self.singer.voiced.1 += if self.singer.clear > 0.5 { voiced } else { 0 };
         self.melody.singer.extend(
             self.singer
                 .line
-                .push(self.singer.track.start(), pitches.clone()),
+                .push(self.singer.track.start(), pitches.iter().copied()),
         );
         self.melody.now = Some(self.singer.track.range?.1 as f64 / RATE as f64);
         self.singer
             .frames
-            .extend(pitches.map(|p| p.unwrap_or(f32::NAN)));
+            .extend(pitches.iter().map(|p| p.unwrap_or(f32::NAN)));
         self.collect(song_ms);
         self.hint()
     }
@@ -481,7 +484,9 @@ impl Scorer {
 
     /// How it goes so far. `None` until there is enough to say something.
     pub fn rating(&self) -> Option<Rating> {
-        rating::rate(&self.sung)
+        // With no note right and hardly a clear voice, it was loud speakers.
+        let (voiced, clear) = self.singer.voiced;
+        rating::rate(&self.sung).filter(|r| r.score >= 3 || clear * 2 > voiced)
     }
 
     /// The person went back in the song, so what they sang from there on will be sung again.
@@ -495,6 +500,7 @@ impl Scorer {
     pub fn finish(&mut self) -> Option<Rating> {
         let rating = self.rating();
         self.sung.clear();
+        self.singer.voiced = (0, 0);
         self.hinted = 0;
         self.skip();
         // The next song has another key, and some of its notes are known already.

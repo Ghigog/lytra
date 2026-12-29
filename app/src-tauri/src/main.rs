@@ -136,7 +136,11 @@ fn start_playback(app: &AppHandle) {
             log_song(song);
         }
         let playback = source_app.state::<Playback>();
-        if let Some(ago) = playback.delayed.push(event) {
+        let skipped = playback.delayed.push(event.clone());
+        if skipped.is_none() && !playback.delayed.delay().is_zero() {
+            singing::coming(&source_app, &event);
+        }
+        if let Some(ago) = skipped {
             let delay = playback.delayed.delay();
             log::line(&format!("song: skipped {} ms ago", ago.as_millis()));
             vocals::skip(&source_app, ago);

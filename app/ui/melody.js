@@ -28,6 +28,8 @@ export function createMelody(canvas) {
   let singer = []; // the same, with a colour
   let start = null; // what performance.now() is at 0 seconds
   let timer = null;
+  let paused = false;
+  let held = null; // where it stands still, in seconds
 
   // The scale fits the notes of the last minute and changes slowly, so that a
   // line moves up and down only when the singing does.
@@ -84,7 +86,7 @@ export function createMelody(canvas) {
     context.lineCap = context.lineJoin = 'round';
 
     const time = performance.now() / 1000;
-    const now = time - start;
+    const now = held ?? time - start;
     if (wanted) {
       const step = 1 - Math.exp(-Math.min(1, time - last) / 4);
       for (const key in wanted) scale[key] += (wanted[key] - scale[key]) * step;
@@ -127,7 +129,7 @@ export function createMelody(canvas) {
 
     const trail = singer.filter(([t]) => t > now - BEHIND - 0.1 && t <= now);
     const latest = trail.at(-1);
-    const singing = latest && latest[1] !== null && now - latest[0] < LATE;
+    const singing = held === null && latest && latest[1] !== null && now - latest[0] < LATE;
     if (singing) trail.push([now, latest[1], latest[2]]);
     line(trail, thick * 0.5 + 2, DARK);
     // One stroke for each stretch of the same colour.
@@ -164,11 +166,11 @@ export function createMelody(canvas) {
 
     /** Takes a `melody` event: what is heard now, and new points of both lines. */
     add({ restart, cut, now, original: next, harmony = [], singer: sung }) {
-      if (restart) original = [], singer = [], octave = since = null;
+      if (restart) original = [], singer = [], octave = since = held = null;
       if (cut != null) {
         // What was on its way is not heard any more. It may be another song now.
-        const from = start === null ? -Infinity : performance.now() / 1000 - start;
-        original = original.filter(([t]) => t < from || t >= cut);
+        original = original.filter(([t]) => t >= cut);
+        singer = [];
         notes = [];
       }
       original.push(...next.map((p, i) => (p[1] !== null && harmony[i] ? [...p, ...harmony[i]] : p)));
@@ -181,16 +183,33 @@ export function createMelody(canvas) {
       const from = performance.now() / 1000 - now;
       // Events come a little unevenly, so follow them slowly.
       start = start === null || Math.abs(from - start) > 0.5 ? from : start + (from - start) * 0.05;
-      const old = now - BEHIND - 1;
+      if (paused) held ??= now;
+      if (held !== null) original = original.filter(([t]) => t <= held || t >= now);
+      const old = (held ?? now) - BEHIND - 1;
       while (original.length && original[0][0] < old) original.shift();
       while (singer.length && singer[0][0] < old) singer.shift();
       timer ??= setInterval(draw, 1000 / RATE);
     },
 
+    /** Stands still while the song does, and then goes on from there. */
+    hold(on) {
+      if (on === paused) return;
+      paused = on;
+      if (start === null) return;
+      const now = performance.now() / 1000 - start;
+      if (on) return void (held ??= now);
+      if (held === null) return;
+      const move = (points) => points
+        .filter(([t]) => t <= held || t > now)
+        .map(([t, ...rest]) => [t <= held ? t + now - held : t, ...rest]);
+      original = move(original), singer = move(singer);
+      held = null;
+    },
+
     clear() {
       clearInterval(timer);
       original = [], singer = [], notes = [];
-      start = octave = since = scale = wanted = timer = null;
+      start = octave = since = scale = wanted = timer = held = null;
     },
   };
 }
