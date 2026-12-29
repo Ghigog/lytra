@@ -71,6 +71,8 @@ func below() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 5
 
 let screen = CGDisplayBounds(CGMainDisplayID())
 print("screen \(screen)")
+for _ in 0..<60 where lytraWindow() == nil { wait(1) }
+wait(3)
 look("1-start")
 drag(bead(), [CGSize(width: 60, height: -120)], step: 0.01); look("2-moved-by-dot")
 click(bead()); look("3-resizing")
@@ -119,7 +121,20 @@ func likeTheRecording(_ round: Int) {
     follows("\(round)-corner", CGPoint(x: g.maxX - 5, y: g.maxY - 5), [CGSize(width: -200, height: 120), CGSize(width: 100, height: 60), .zero]) { $0 }
     follows("\(round)-bottom", CGPoint(x: g.midX, y: g.maxY - 5), [CGSize(width: 0, height: 200), .zero]) { CGSize(width: 0, height: $0.height) }
 }
-for round in 1...3 { likeTheRecording(round) }
+likeTheRecording(1)
+// Right at the edge, where macOS has a resizing of its own that must stay off.
+for inset in [0.5, 1.5, 3.0] {
+    let g = lytraWindow()!.1
+    follows("edge-\(inset)", CGPoint(x: g.maxX - inset, y: g.midY), [CGSize(width: 60, height: 0), CGSize(width: -200, height: 0), .zero]) { CGSize(width: $0.width, height: 0) }
+    follows("corner-\(inset)", CGPoint(x: g.maxX - inset, y: g.maxY - inset), [CGSize(width: -150, height: 90), .zero]) { $0 }
+    follows("top-\(inset)", CGPoint(x: g.midX, y: g.minY + inset), [CGSize(width: 0, height: 40), .zero]) { CGSize(width: 0, height: -$0.height) }
+    // The dot moves the window and must not change its size.
+    let from = CGPoint(x: g.minX + inset + 1, y: g.minY + inset + 1)
+    drag(from, [CGSize(width: 90, height: 70)], step: 0.02)
+    let moved = lytraWindow()?.1 ?? .zero
+    check(abs(moved.width - g.width) < 2 && abs(moved.height - g.height) < 2, "dot-\(inset): keeps the size, \(g) then \(moved)")
+    look("dot-\(inset)")
+}
 drag(bead(), [CGSize(width: before.minX - lytraWindow()!.1.minX, height: before.minY - lytraWindow()!.1.minY)], step: 0.02)
 
 outAndBack("4-beside-dot", beside(), CGSize(width: 0, height: 90), step: 0.016)
@@ -127,7 +142,7 @@ outAndBack("5-below-dot", below(), CGSize(width: 90, height: 0), step: 0.004)
 outAndBack("6-tiny", beside(), CGSize(width: 0, height: 600), step: 0.004)
 outAndBack("7-huge", beside(), CGSize(width: 0, height: -350), step: 0.004)
 drag(bead(), [CGSize(width: 40, height: 60), .zero], step: 0.004); look("8-dot-while-resizing")
-let calm = load(); sizes = []
+let calm = load(), held = lytraWindow()!.1; sizes = []
 let began = Date()
 var peak = (cpu: 0.0, mb: 0.0)
 for n in 0..<12 {
@@ -139,8 +154,8 @@ for n in 0..<12 {
 print("LOAD before \(calm), peak \(peak), over \(Int(Date().timeIntervalSince(began))) s")
 check(!sizes.contains(.zero), "long drags: the window stayed on screen")
 let after = lytraWindow()?.1 ?? .zero
-check(abs(after.width - before.width) < 6 && abs(after.height - before.height) < 6
-    && abs(after.minX - before.minX) < 12 && abs(after.minY - before.minY) < 12, "long drags: \(before) then \(after)")
+check(abs(after.width - held.width) < 6 && abs(after.height - held.height) < 6
+    && abs(after.minX - held.minX) < 12 && abs(after.minY - held.minY) < 12, "long drags: \(held) then \(after)")
 check(peak.mb < calm.mb + 400, "long drags: memory stayed in bounds")
 look("9-long-drags")
 wait(5); print("LOAD afterwards \(load())")

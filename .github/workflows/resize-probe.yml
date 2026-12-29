@@ -20,10 +20,13 @@ jobs:
       - run: |
           sw_vers
           swiftc -O scripts/ci/squish.swift -o /tmp/squish
-          for space in keep off leave; do
-            [ $space = leave ] && value= || value=$space
-            echo "=== $space"; mkdir -p /tmp/$space
-            LYTRA_SPACE=$value target/release/lytra --sample > /tmp/$space/log 2>&1 & pid=$!; sleep 6
-            /tmp/squish $pid /tmp/$space || true
-            kill $pid; echo "--- log: $(grep -c 'but shown as' /tmp/$space/log) stale"; head -20 /tmp/$space/log
+          target/release/lytra --sample & pid=$!; sleep 25; kill $pid
+          for variant in native-keep fixed-keep fixed-leave; do
+            unset LYTRA_NATIVE LYTRA_SPACE
+            case $variant in native*) export LYTRA_NATIVE=1;; esac
+            case $variant in *keep) export LYTRA_SPACE=keep;; esac
+            echo "=== $variant"; mkdir -p /tmp/$variant
+            target/release/lytra --sample > /tmp/$variant/log 2>&1 & pid=$!; sleep 6
+            /tmp/squish $pid /tmp/$variant || true
+            kill $pid; echo "--- log: $(grep -c 'but shown as' /tmp/$variant/log) stale"; head -20 /tmp/$variant/log
           done

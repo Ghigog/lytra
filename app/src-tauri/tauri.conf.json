@@ -27,6 +27,7 @@
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true,
         "acceptFirstMouse": true,
+        "resizable": false,
         "maximizable": false,
         "minimizable": false,
         "fullscreen": false

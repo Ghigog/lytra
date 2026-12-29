@@ -25,6 +25,9 @@ mod imp {
     /// Only a panel in an accessory app can appear over full-screen apps.
     pub fn prepare(app: &mut App, window: &WebviewWindow) -> tauri::Result<()> {
         app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        if std::env::var("LYTRA_NATIVE").is_ok() {
+            window.set_resizable(true)?;
+        }
         let panel = window.to_panel::<LyricsPanel>()?;
         panel.set_level(PanelLevel::Status.value());
         if let Err(error) = panel.add_style_mask(StyleMask::empty().nonactivating_panel().into()) {
