@@ -60,6 +60,12 @@ pub enum Sound {
     NoMicrophone {
         message: String,
     },
+    /// How loud the removed voice is, in decibels, for every tenth of a second
+    /// from `ahead_ms` from now. Comes without scoring too.
+    Voice {
+        ahead_ms: i64,
+        levels: Vec<f32>,
+    },
 }
 
 /// One line from the helper.
@@ -86,6 +92,10 @@ enum Report {
     },
     NoMicrophone {
         message: String,
+    },
+    Voice {
+        ahead: i64,
+        levels: Vec<f32>,
     },
     Failed {
         message: String,
@@ -323,6 +333,10 @@ fn follow(
             }),
             Ok(Report::Microphone { name }) => hear(Sound::Microphone { name }),
             Ok(Report::NoMicrophone { message }) => hear(Sound::NoMicrophone { message }),
+            Ok(Report::Voice { ahead, levels }) => hear(Sound::Voice {
+                ahead_ms: ahead,
+                levels,
+            }),
             Ok(Report::Failed { message }) => return Err(message),
             // Such as how it copes. Goes to the log.
             Ok(Report::Other) => (run.log)(&format!("vocals: {line}")),

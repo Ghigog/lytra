@@ -17,12 +17,8 @@ pub(crate) fn has_text(line: &LyricLine) -> bool {
     text.chars().any(char::is_alphanumeric) && !inside.eq_ignore_ascii_case("instrumental")
 }
 
-/// When somebody sings, as start and end in the song. `None` if the lyrics are
-/// not timed or not there, so that nothing is known.
-pub fn singing(lyrics: &LyricsState) -> Option<Vec<(u64, u64)>> {
-    let LyricsState::Synced { lines } = lyrics else {
-        return None;
-    };
+/// Start and end of every line with words, in order.
+pub(crate) fn spans(lines: &[LyricLine]) -> Vec<(u64, u64)> {
     let mut lasting: Vec<u64> = lines
         .windows(2)
         .filter(|pair| has_text(&pair[0]))
@@ -31,15 +27,26 @@ pub fn singing(lyrics: &LyricsState) -> Option<Vec<(u64, u64)>> {
     lasting.sort_unstable();
     let usual = lasting.get(lasting.len() / 2).copied().unwrap_or(0);
     let limit = (2 * usual).clamp(SHORTEST_LIMIT_MS, LONGEST_LIMIT_MS);
-
-    let mut parts: Vec<(u64, u64)> = Vec::new();
-    for (i, line) in lines.iter().enumerate().filter(|(_, l)| has_text(l)) {
+    let end = |i: usize, line: &LyricLine| {
         let next = lines.get(i + 1).map_or(u64::MAX, |next| next.start_ms);
-        let end = match line.words.last() {
+        match line.words.last() {
             Some(word) => word.end_ms.max(line.start_ms),
             None => next.min(line.start_ms + limit),
-        };
-        let part = (line.start_ms.saturating_sub(EARLY_MS), end + LATE_MS);
+        }
+    };
+    let sung = lines.iter().enumerate().filter(|(_, l)| has_text(l));
+    sung.map(|(i, l)| (l.start_ms, end(i, l))).collect()
+}
+
+/// When somebody sings, as start and end in the song. `None` if the lyrics are
+/// not timed or not there, so that nothing is known.
+pub fn singing(lyrics: &LyricsState) -> Option<Vec<(u64, u64)>> {
+    let LyricsState::Synced { lines } = lyrics else {
+        return None;
+    };
+    let mut parts: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in spans(lines) {
+        let part = (start.saturating_sub(EARLY_MS), end + LATE_MS);
         match parts.last_mut() {
             Some(last) if part.0 <= last.1 => last.1 = last.1.max(part.1),
             _ => parts.push(part),

@@ -11,7 +11,7 @@ use serde::Serialize;
 use tauri::menu::{CheckMenuItem, MenuItem};
 use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
-use crate::{log, vocals};
+use crate::{align, log, vocals};
 
 const HINT: &str = "Sing along and see how well you hit the notes";
 /// A song position that is this much further back than expected is a jump.
@@ -248,6 +248,13 @@ pub fn follow(app: &AppHandle, event: &SourceEvent) {
     }
 }
 
+/// The song that is heard now, unless it is paused, and where it is.
+pub fn playing(app: &AppHandle) -> Option<(NowPlaying, u64)> {
+    let state = app.state::<Singing>().inner().lock();
+    let (song, _) = state.song.as_ref().filter(|(song, _)| song.playing)?;
+    Some((song.clone(), state.song_ms()))
+}
+
 /// The lyrics changed, and with them when somebody sings.
 pub fn lyrics(app: &AppHandle, lyrics: &LyricsState) {
     let parts = parts::singing(lyrics);
@@ -292,6 +299,9 @@ pub fn skip(app: &AppHandle, silence: Duration) {
 
 /// Takes in what vocal removal and the microphone hear.
 pub fn hear(app: &AppHandle, sound: Sound) {
+    if let Sound::Voice { ahead_ms, levels } = &sound {
+        return align::hear(app, *ahead_ms, levels);
+    }
     let status = {
         let mut state = app.state::<Singing>().inner().lock();
         let song_ms = state.song_ms();
@@ -331,6 +341,7 @@ pub fn hear(app: &AppHandle, sound: Sound) {
             }
             Sound::Microphone { name } => format!("Listening with {name}"),
             Sound::NoMicrophone { message } => message,
+            Sound::Voice { .. } => return, // see above
         }
     };
     log::line(&format!("singing: {status}"));

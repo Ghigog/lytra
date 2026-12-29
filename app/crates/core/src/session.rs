@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::lrclib::{LyricsLookup, SongQuery};
-use crate::types::{LyricsState, NowPlaying, SourceEvent};
+use crate::types::{LyricLine, LyricsState, NowPlaying, SourceEvent};
 
 /// Shortest time between two attempts for a song whose lookup failed.
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -159,6 +159,26 @@ impl Session {
         self.shared.lock().shown.clone()
     }
 
+    /// Every timing of this song's words there is. Asks the lyrics service, so
+    /// it takes a while.
+    pub fn versions(&self, song: &NowPlaying) -> Vec<Vec<LyricLine>> {
+        self.shared.lookup.versions(&query(song))
+    }
+
+    /// The lines turned out to be sung at other times. Also remembers it.
+    pub fn correct(&self, song: &NowPlaying, lines: Vec<LyricLine>) {
+        let mut state = self.shared.lock();
+        let key = key(song);
+        let Some(entry) = state.cache.iter_mut().find(|c| c.key == key) else {
+            return;
+        };
+        entry.result = LyricsState::Synced { lines };
+        let result = entry.result.clone();
+        if state.current.as_ref() == Some(&key) {
+            self.shared.show(&mut state, result);
+        }
+    }
+
     pub fn handle_event(&self, event: &SourceEvent) {
         match event {
             SourceEvent::NowPlaying(song) if !song.title.trim().is_empty() => self.song(song),
@@ -171,10 +191,7 @@ impl Session {
     }
 
     fn song(&self, song: &NowPlaying) {
-        let key = SongKey {
-            title: song.title.clone(),
-            artist: song.artist.clone(),
-        };
+        let key = key(song);
         let mut state = self.shared.lock();
         let changed = state.current.as_ref() != Some(&key);
         state.current = Some(key.clone());
@@ -215,12 +232,7 @@ impl Session {
         state.in_flight = Some(request.clone());
         drop(state);
 
-        let query = SongQuery {
-            title: song.title.clone(),
-            artist: song.artist.clone(),
-            album: song.album.clone(),
-            duration_ms: song.duration_ms,
-        };
+        let query = query(song);
         let shared = Arc::clone(&self.shared);
         let asked = request.clone();
         let job = move || {
@@ -235,6 +247,22 @@ impl Session {
         if (self.spawn)(Box::new(job)).is_err() {
             self.shared.finish(request, failed());
         }
+    }
+}
+
+fn key(song: &NowPlaying) -> SongKey {
+    SongKey {
+        title: song.title.clone(),
+        artist: song.artist.clone(),
+    }
+}
+
+fn query(song: &NowPlaying) -> SongQuery {
+    SongQuery {
+        title: song.title.clone(),
+        artist: song.artist.clone(),
+        album: song.album.clone(),
+        duration_ms: song.duration_ms,
     }
 }
 
@@ -438,6 +466,39 @@ mod tests {
             rig.session.handle_event(&with_length(duration));
             assert!(rig.no_job(), "{duration}");
         }
+    }
+
+    #[test]
+    fn corrected_times_are_shown_and_remembered() {
+        let rig = Rig::new();
+        let SourceEvent::NowPlaying(song) = playing("one", 0) else {
+            unreachable!()
+        };
+        let lines = vec![LyricLine {
+            start_ms: 5000,
+            text: "paper boats".into(),
+            words: Vec::new(),
+        }];
+        rig.play("one");
+        rig.session.correct(&song, lines.clone());
+        assert_eq!(rig.changes(), [LyricsState::Loading]);
+        rig.job()();
+        rig.session.correct(&song, lines.clone());
+        let right = LyricsState::Synced { lines };
+        assert_eq!(rig.changes(), [plain("one"), right.clone()]);
+        rig.play("two");
+        rig.job()();
+        rig.session.correct(&song, Vec::new());
+        assert_eq!(rig.session.lyrics(), plain("two"));
+        rig.session.correct(
+            &song,
+            match right.clone() {
+                LyricsState::Synced { lines } => lines,
+                _ => unreachable!(),
+            },
+        );
+        rig.play("one");
+        assert_eq!(rig.session.lyrics(), right);
     }
 
     #[test]

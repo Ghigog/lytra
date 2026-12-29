@@ -37,6 +37,8 @@ pub const BASE_URL: &str = "https://lrclib.net";
 pub const VIDEO_TOLERANCE_S: f64 = 10.0;
 /// Largest length difference for a search result.
 pub const SEARCH_TOLERANCE_S: f64 = 3.0;
+/// Words this long after the end of a song belong to another version.
+const OVER_S: f64 = 3.0;
 /// Records of one recording end their words within this of each other.
 const SAME_END_MS: u64 = 20_000;
 /// Records whose first and last lines are nearer than this are one version.
@@ -150,6 +152,14 @@ impl Record {
             .flatten()
             .and_then(lyricsfile::parse)
             .filter(|lines| has_words(lines))
+    }
+
+    /// Whether the times can be right for a song of this length, in seconds. Some
+    /// records have the length of a short version and the times of a longer one.
+    fn fits(&self, duration: Option<f64>, tolerance: f64) -> bool {
+        let last = self.lines().map_or(0, |lines| last_line(&lines)) as f64 / 1000.0;
+        within(duration, self.duration, tolerance)
+            && duration.is_none_or(|duration| last <= duration + OVER_S)
     }
 
     /// The timed lines, if there are any.
@@ -304,7 +314,7 @@ impl<H: HttpClient> LrclibClient<H> {
                     return Ok(None);
                 }
                 if let Some(record) = self.get(candidate, album, duration)? {
-                    let fits = within(duration, record.duration, VIDEO_TOLERANCE_S);
+                    let fits = record.fits(duration, VIDEO_TOLERANCE_S);
                     if candidate.guess && !(fits && duration.is_some()) {
                         continue;
                     }
@@ -321,7 +331,7 @@ impl<H: HttpClient> LrclibClient<H> {
                     return Ok(None);
                 }
                 if let Some(record) = self.get(candidate, None, None)? {
-                    let fits = within(duration, record.duration, VIDEO_TOLERANCE_S);
+                    let fits = record.fits(duration, VIDEO_TOLERANCE_S);
                     if candidate.guess && !(fits && duration.is_some()) {
                         continue;
                     }
@@ -337,9 +347,7 @@ impl<H: HttpClient> LrclibClient<H> {
                 return Ok(None);
             }
             for record in self.search(candidate)? {
-                if !matches(candidate, &record)
-                    || !within(duration, record.duration, SEARCH_TOLERANCE_S)
-                {
+                if !matches(candidate, &record) || !record.fits(duration, SEARCH_TOLERANCE_S) {
                     continue;
                 }
                 if let Some(found) = fallback.take(&record, true) {
@@ -381,9 +389,8 @@ impl<H: HttpClient> LrclibClient<H> {
         let mut found: Vec<Vec<LyricLine>> = self
             .records(song)
             .iter()
-            .filter(|r| (r.duration.unwrap_or(0.0) - duration).abs() <= SEARCH_TOLERANCE_S)
+            .filter(|r| r.duration.is_some() && r.fits(Some(duration), SEARCH_TOLERANCE_S))
             .filter_map(Record::lines)
-            .filter(|lines| last_line(lines) <= song.duration_ms + SAME_END_MS)
             .collect();
         found.insert(0, lines);
         let latest = found.iter().map(|l| last_line(l)).max().unwrap_or(0);
@@ -628,6 +635,18 @@ mod tests {
         let versions = c.versions(&song(341_000));
         let starts: Vec<_> = versions.iter().map(|v| v[0].start_ms).collect();
         assert_eq!(starts, [1000, 21_000, 420_000]);
+    }
+
+    /// Seen with "Virtual Insanity": 241 seconds long, with the words of 341.
+    #[test]
+    fn times_after_the_end_of_the_song_are_not_used() {
+        let long = "[00:25.00]paper boats\n[05:34.00]tin moon";
+        let c = client(move |path, _| match path {
+            "/api/get" => reply(200, record(241.0, Some(long), None)),
+            _ => reply(200, json!([record(240.0, Some(long), None)])),
+        });
+        let state = c.lookup(&song(240_000), &|| true);
+        assert!(matches!(state, LyricsState::Plain { .. }), "{state:?}");
     }
 
     #[test]

@@ -301,6 +301,9 @@ final class Live {
                         for at in stride(from: 0, to: out.left.count, by: 512) {
                             cleaned.write(min(512, out.left.count - at)) { (out.left[at + $0], out.right[at + $0]) }
                         }
+                        if let (heard, host) = clock.withLock({ $0 }) {
+                            Voice.tell(remover.removed, in: start - Double(heard) / outputRate - secondsSince(host))
+                        }
                         if let listen = listener.withLockUnchecked({ $0 }) {
                             listen(start, remover.removed, zip(left.left, left.right).map { ($0 + $1) / 2 })
                         }
@@ -377,6 +380,26 @@ final class Live {
         started = false
         stopping.withLock { $0 = true }
         return done.wait(timeout: .now() + 8) == .success
+    }
+}
+
+private func secondsSince(_ host: UInt64) -> Double {
+    let now = mach_absolute_time()
+    let apart = Double(AudioConvertHostTimeToNanos(max(host, now) - min(host, now))) / 1e9
+    return host < now ? apart : -apart
+}
+
+/// Tells the app how loud the voice is, for lining the lyrics up with it.
+enum Voice {
+    private static let step = Int(VoiceModel.sampleRate / 10)
+
+    /// `ahead` is how many seconds from now the voice begins to be heard, or would be.
+    static func tell(_ voice: [Float], in ahead: Double) {
+        let levels = stride(from: 0, to: voice.count - step + 1, by: step).map { at in
+            let power = voice[at..<(at + step)].reduce(0) { $0 + $1 * $1 } / Float(step)
+            return Int((10 * log10(power + 1e-9)).rounded())
+        }
+        reportLater { ["state": "voice", "ahead": Int(ahead * 1000), "levels": levels] }
     }
 }
 

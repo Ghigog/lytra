@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod align;
 mod geometry;
 mod log;
 #[cfg(target_os = "macos")]
@@ -119,6 +120,7 @@ fn start_playback(app: &AppHandle) {
         session: Session::new(Arc::new(LrclibClient::new()), move |state| {
             // Before any guesses at the words' times.
             singing::lyrics(&lyrics_app, &state);
+            log::line(&align::describe(&state));
             let state = lyrics_app.state::<GuessWords>().apply(state);
             let _ = lyrics_app.emit("lyrics", state);
         }),
@@ -178,6 +180,7 @@ fn main() {
         }))
         .manage(Overlay::default())
         .manage(singing::Singing::default())
+        .manage(align::Align::default())
         .manage(GuessWords(AtomicBool::new(false)))
         .manage(Sample(AtomicBool::new(
             std::env::args().any(|arg| arg == "--sample"),
