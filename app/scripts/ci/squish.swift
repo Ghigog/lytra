@@ -100,7 +100,6 @@ for _ in 0..<60 where lytraWindow() == nil { wait(1) }
 wait(3)
 look("1-start")
 dotFollows("dot", 4)
-if CommandLine.arguments.last == "dot" { click(bead()); dotFollows("dot while resizing", 2); exit(failed ? 1 : 0) }
 drag(bead(), [CGSize(width: 60, height: -120)], step: 0.01); look("2-moved-by-dot")
 click(bead()); look("3-resizing")
 let before = lytraWindow()!.1

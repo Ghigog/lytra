@@ -267,8 +267,8 @@ fn window_rect(window: &WebviewWindow) -> Option<Rect> {
     })
 }
 
-/// For the Mac, where the system's own drag can hold the window back until the
-/// button is released: it does not expect a window in a space of its own. The
+/// For the Mac. On macOS 26, every second one of the system's own drags holds the
+/// window back until the button is released, as it is in a space of its own. The
 /// page goes on with `resize_step` and `resize_end`.
 #[tauri::command]
 pub fn move_begin(window: WebviewWindow, overlay: State<'_, Overlay>) {
@@ -306,9 +306,7 @@ fn begin(window: &WebviewWindow, overlay: &Overlay, edge: Option<Edge>) {
         let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
         (size.width, size.height)
     });
-    if edge.is_some() || std::env::var_os("LYTRA_MOVE_STAYS").is_none() {
-        platform::resizing(window, true);
-    }
+    platform::resizing(window, true);
     overlay.lock().resize = match (window_rect(window), platform::cursor(window), largest) {
         (Some(start), Some(cursor), Some(largest)) => Some(Resize {
             edge,
