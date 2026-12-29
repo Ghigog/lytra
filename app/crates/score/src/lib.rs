@@ -4,6 +4,7 @@
 //! is heard after vocal removal. The voice that was removed is the melody to
 //! follow. It arrives a little before the moment it would have been heard.
 
+mod melody;
 mod notes;
 pub mod pitch;
 mod rating;
@@ -14,6 +15,8 @@ use std::sync::Arc;
 use sonora::config::EchoCanceller;
 use sonora::{AudioProcessing, Config, StreamConfig};
 
+use melody::Line;
+pub use melody::{Melody, Point};
 use notes::Note;
 use pitch::{Detector, Frame, PitchStream, HOP, RATE};
 pub use rating::{Hint, Rating};
@@ -74,6 +77,7 @@ struct Original {
     first: usize,
     /// How loud recent singing was.
     loudness: VecDeque<f32>,
+    line: Line,
 }
 
 /// The person at the microphone.
@@ -85,6 +89,7 @@ struct Singer {
     waiting: Vec<f32>,
     /// Pitch of each frame, not a number where nobody sings.
     frames: Vec<f32>,
+    line: Line,
 }
 
 pub struct Scorer {
@@ -99,6 +104,7 @@ pub struct Scorer {
     sung: Vec<Sung>,
     /// Of `sung`, how many had their hint.
     hinted: usize,
+    melody: Melody,
 }
 
 impl Default for Scorer {
@@ -113,6 +119,7 @@ impl Default for Scorer {
             ahead: VecDeque::new(),
             sung: Vec::new(),
             hinted: 0,
+            melody: Melody::default(),
         }
     }
 }
@@ -125,10 +132,11 @@ impl Original {
             frames: Vec::new(),
             first: 0,
             loudness: VecDeque::new(),
+            line: Line::default(),
         }
     }
 
-    fn push(&mut self, sound: &[f32]) -> Vec<Note> {
+    fn push(&mut self, sound: &[f32], shown: &mut Vec<Point>) -> Vec<Note> {
         let new = self.stream.push(sound);
         for frame in new.iter().filter(|f| f.confidence > 0.5) {
             self.loudness.push_back(frame.loudness_db);
@@ -136,6 +144,14 @@ impl Original {
         while self.loudness.len() > 2000 {
             self.loudness.pop_front();
         }
+        let faint = self.loud() - FAINT_DB;
+        shown.extend(
+            self.line.push(
+                self.track.start(),
+                new.iter()
+                    .map(|f| (f.confidence > 0.5 && f.loudness_db > faint).then_some(f.pitch)),
+            ),
+        );
         self.frames.extend(new);
 
         // Up to the last pause for breath, so that no note is cut in two.
@@ -155,18 +171,23 @@ impl Original {
         let first = self.first;
         self.first += end;
 
-        let mut sorted: Vec<f32> = self.loudness.iter().copied().collect();
-        sorted.sort_unstable_by(f32::total_cmp);
-        let loud = sorted.get(sorted.len() * 9 / 10).copied().unwrap_or(0.0);
+        let faint = self.loud() - FAINT_DB;
         notes::split(&part)
             .into_iter()
-            .filter(|n| n.end - n.start >= SHORTEST && n.loudness_db > loud - FAINT_DB)
+            .filter(|n| n.end - n.start >= SHORTEST && n.loudness_db > faint)
             .map(|n| Note {
                 start: n.start + first,
                 end: n.end + first,
                 ..n
             })
             .collect()
+    }
+
+    /// How loud the loud parts are.
+    fn loud(&self) -> f32 {
+        let mut sorted: Vec<f32> = self.loudness.iter().copied().collect();
+        sorted.sort_unstable_by(f32::total_cmp);
+        sorted.get(sorted.len() * 9 / 10).copied().unwrap_or(0.0)
     }
 }
 
@@ -187,6 +208,7 @@ impl Singer {
                 .build(),
             waiting: Vec::new(),
             frames: Vec::new(),
+            line: Line::default(),
         }
     }
 
@@ -216,6 +238,15 @@ impl Scorer {
         self.played = Track::default();
         self.played_sound.clear();
         self.ahead.clear();
+        self.melody = Melody {
+            restart: true,
+            ..Melody::default()
+        };
+    }
+
+    /// What to draw that was not returned before.
+    pub fn melody(&mut self) -> Melody {
+        std::mem::take(&mut self.melody)
     }
 
     /// The removed voice, and what will be heard instead of the original.
@@ -227,7 +258,8 @@ impl Scorer {
             self.restart();
             return self.original(at, voice, played);
         };
-        self.ahead.extend(self.original.push(&voice));
+        self.ahead
+            .extend(self.original.push(&voice, &mut self.melody.original));
         self.played_sound.extend(played);
         while self.played_sound.len() > 30 * RATE {
             self.played_sound.pop_front();
@@ -260,13 +292,18 @@ impl Scorer {
         }
         self.singer.waiting = rest.to_vec();
         let frames = self.singer.stream.push(&voice);
-        self.singer.frames.extend(frames.iter().map(|f| {
-            if f.confidence >= 0.5 {
-                f.pitch
-            } else {
-                f32::NAN
-            }
-        }));
+        let pitches = frames
+            .iter()
+            .map(|f| (f.confidence >= 0.5).then_some(f.pitch));
+        self.melody.singer.extend(
+            self.singer
+                .line
+                .push(self.singer.track.start(), pitches.clone()),
+        );
+        self.melody.now = Some(self.singer.track.range?.1 as f64 / RATE as f64);
+        self.singer
+            .frames
+            .extend(pitches.map(|p| p.unwrap_or(f32::NAN)));
         self.collect(song_ms);
         self.hint()
     }
@@ -417,6 +454,34 @@ mod tests {
 
         let (rating, hint) = score(&vec![0.0; 30 * RATE]);
         assert_eq!((rating, hint), (None, Hint::Quiet));
+    }
+
+    #[test]
+    fn shows_the_melody_before_it_is_heard() {
+        let mut scorer = Scorer::default();
+        let tune = sing(10, |p| p);
+        let quiet = vec![0.0; tune.len()];
+        scorer.original(-1600, &tune, &quiet);
+        let ahead = scorer.melody();
+        assert_eq!(ahead.now, None);
+        let at = |points: &[Point], time: f32| {
+            let near = |p: &&Point| (p.0 - time).abs() < 0.02;
+            points.iter().find(near).unwrap().1
+        };
+        assert!((at(&ahead.original, 0.15).unwrap() - TUNE[0]).abs() < 0.2);
+        assert!((at(&ahead.original, 9.2).unwrap() - TUNE[7]).abs() < 0.2);
+        assert_eq!(at(&ahead.original, 2.15), None, "a breath");
+
+        for at in (0..RATE * 13 / 10).step_by(1600) {
+            scorer.microphone(at as i64, &tune[at..at + 1600], 0);
+        }
+        let sung = scorer.melody();
+        assert!(sung.original.is_empty() && !sung.restart);
+        assert_eq!(sung.now, Some(1.3));
+        assert!((at(&sung.singer, 0.7).unwrap() - TUNE[1]).abs() < 0.2);
+        assert!(sung.singer.last().unwrap().0 > 0.9);
+        scorer.restart();
+        assert!(scorer.melody().restart);
     }
 
     #[test]

@@ -2,47 +2,63 @@
 // and the voice of whoever sings along on top of it.
 
 /** Seconds on each side of now. */
-const BEHIND = 3, AHEAD = 3;
+const BEHIND = 2, AHEAD = 2;
+/** A singer's pitch is known this much later at most. Until then the last one stands for now. */
+const LATE = 0.6;
 const FULL = 0.5; // semitones that still count in full, as in crates/score
 const NONE = 1.5;
+const DARK = '#0b2545';
 
-const colour = (off) => (Math.abs(off) <= FULL ? '#7dffb2' : Math.abs(off) <= NONE ? '#ffd76a' : '#ff8fa8');
+const colourOf = (off) => (Math.abs(off) <= FULL ? '#7dffb2' : Math.abs(off) <= NONE ? '#ffd76a' : '#ff8fa8');
 
 /** Moves `pitch` by octaves to be as near to `to` as possible, as any octave counts. */
 export const nearest = (pitch, to) => pitch - 12 * Math.round((pitch - to) / 12);
 
-/**
- * `original` and `singer` are lists of `[seconds, semitones or null]`, in order.
- * `original` also covers what comes next. Call `draw(now)` for every picture.
- */
 export function createMelody(canvas) {
   const context = canvas.getContext('2d');
-  let middle = null;
+  let original = []; // [seconds, semitones or null]
+  let singer = []; // the same, with a colour
+  let start = null; // what performance.now() is at 0 seconds
+  let middle = null; // the pitch halfway up
+  let frame = null;
 
-  return function draw(now, original, singer) {
-    const scale = devicePixelRatio;
+  /** What the original sang at `t`, or just before or after it. */
+  function originalAt(t) {
+    let found = null, apart = 0.15;
+    for (const [at, pitch] of original) {
+      if (pitch !== null && Math.abs(at - t) < apart) [found, apart] = [pitch, Math.abs(at - t)];
+    }
+    return found;
+  }
+
+  function draw() {
+    frame = requestAnimationFrame(draw);
     const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !height) return;
+    const scale = devicePixelRatio;
     if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
     }
     context.setTransform(scale, 0, 0, scale, 0, 0);
     context.clearRect(0, 0, width, height);
+    context.lineCap = context.lineJoin = 'round';
 
-    const near = original.filter(([t, p]) => p !== null && t > now - BEHIND && t < now + AHEAD);
-    const pitches = near.map(([, p]) => p);
-    const low = Math.min(...pitches), high = Math.max(...pitches);
-    if (near.length) middle = middle === null ? (low + high) / 2 : middle + ((low + high) / 2 - middle) * 0.06;
-    const range = Math.max(10, high - low + 3); // semitones from top to bottom
+    const now = performance.now() / 1000 - start;
+    const visible = original.filter(([t]) => t > now - BEHIND - 0.1 && t < now + AHEAD + 0.1);
+    const pitches = visible.filter(([, p]) => p !== null).map(([, p]) => p);
+    let range = 12; // semitones from top to bottom
+    if (pitches.length) {
+      const low = Math.min(...pitches), high = Math.max(...pitches);
+      middle = middle === null ? (low + high) / 2 : middle + ((low + high) / 2 - middle) * 0.06;
+      range = Math.max(range, high - low + 3);
+    }
     const x = (t) => ((t - now + BEHIND) / (BEHIND + AHEAD)) * width;
-    const y = (p) => Math.min(height - 5, Math.max(5, height / 2 - ((p - middle) / range) * height));
+    const y = (p) => Math.min(height - 5, Math.max(5, height / 2 - ((p - (middle ?? p)) / range) * height));
 
-    const line = (points, thickness, style, blur = 0) => {
-      context.lineCap = context.lineJoin = 'round';
+    const line = (points, thickness, style) => {
       context.lineWidth = thickness;
       context.strokeStyle = style;
-      context.shadowBlur = blur;
-      context.shadowColor = style;
       context.beginPath();
       let last = null;
       for (const [t, p] of points) {
@@ -50,15 +66,12 @@ export function createMelody(canvas) {
         last = p;
       }
       context.stroke();
-      context.shadowBlur = 0;
     };
-    const part = (points, from, to) => points.filter(([t]) => t >= from && t <= to);
 
-    const thick = Math.max(5, height * 0.11);
-    const visible = part(original, now - BEHIND, now + AHEAD);
+    const thick = Math.max(4, Math.min(9, height * 0.1));
     line(visible, thick + 3, 'rgb(11 37 69 / .75)');
     line(visible, thick, '#e9f3fd');
-    line(part(original, now - BEHIND, now), thick, '#5fb8e6');
+    line(visible.filter(([t]) => t <= now), thick, '#5fb8e6');
 
     // The mark for now.
     context.fillStyle = 'rgb(11 37 69 / .7)';
@@ -66,33 +79,64 @@ export function createMelody(canvas) {
     context.fillStyle = '#fff';
     context.fillRect(x(now) - 1, 0, 2, height);
 
-    // The singer, coloured by how near each moment was.
-    const pitchAt = (t) => {
-      let found = null;
-      for (const [at, p] of near) if (p !== null && Math.abs(at - t) < 0.15 && (!found || Math.abs(at - t) < Math.abs(found[0] - t))) found = [at, p];
-      return found && found[1];
-    };
-    let last = null;
-    const pieces = [];
-    for (const [t, p] of part(singer, now - BEHIND, now)) {
-      const to = p === null ? null : pitchAt(t);
-      const next = p === null ? null : [t, nearest(p, to ?? middle), colour(to === null ? 9 : nearest(p, to) - to)];
-      if (next && last) pieces.push([last, next]);
-      last = next;
+    const trail = singer.filter(([t]) => t > now - BEHIND - 0.1 && t <= now);
+    const latest = trail.at(-1);
+    const singing = latest && latest[1] !== null && now - latest[0] < LATE;
+    if (singing) trail.push([now, latest[1], latest[2]]);
+    line(trail, thick * 0.42 + 3, DARK);
+    // One stroke for each stretch of the same colour.
+    for (let from = 0; from < trail.length; ) {
+      let to = from + 1;
+      while (to < trail.length && trail[to][2] === trail[from][2]) to++;
+      if (trail[from][2]) line(trail.slice(Math.max(0, from - 1), to), thick * 0.42, trail[from][2]);
+      from = to;
     }
-    for (const [a, b] of pieces) line([a, b], thick * 0.42 + 3, '#0b2545');
-    for (const [a, b] of pieces) line([a, b], thick * 0.42, b[2]);
-    if (last) {
+    if (singing) {
       context.beginPath();
-      context.arc(x(now), y(last[1]), thick * 0.75, 0, 7);
-      context.fillStyle = last[2];
-      context.strokeStyle = '#0b2545';
+      context.arc(x(now), y(latest[1]), thick * 0.75, 0, 7);
+      context.fillStyle = context.shadowColor = latest[2];
+      context.strokeStyle = DARK;
       context.lineWidth = 2;
       context.shadowBlur = 10;
-      context.shadowColor = last[2];
       context.fill();
       context.shadowBlur = 0;
       context.stroke();
     }
+  }
+
+  return {
+    /** Whether it is known what is heard now. */
+    get running() {
+      return start !== null;
+    },
+
+    /** Takes a `melody` event: what is heard now, and new points of both lines. */
+    add({ restart, now, original: next, singer: sung }) {
+      if (restart) original = [], singer = [], middle = null;
+      original.push(...next);
+      for (const [t, pitch] of sung) {
+        if (pitch === null) {
+          singer.push([t, null, null]);
+          continue;
+        }
+        const to = originalAt(t);
+        const near = nearest(pitch, to ?? middle ?? pitch);
+        singer.push([t, near, colourOf(to === null ? Infinity : near - to)]);
+      }
+      if (now === null) return;
+      const from = performance.now() / 1000 - now;
+      // Events come a little unevenly, so follow them slowly.
+      start = start === null || Math.abs(from - start) > 0.5 ? from : start + (from - start) * 0.05;
+      const old = now - BEHIND - 1;
+      while (original.length && original[0][0] < old) original.shift();
+      while (singer.length && singer[0][0] < old) singer.shift();
+      frame ??= requestAnimationFrame(draw);
+    },
+
+    clear() {
+      cancelAnimationFrame(frame);
+      original = [], singer = [];
+      start = middle = frame = null;
+    },
   };
 }

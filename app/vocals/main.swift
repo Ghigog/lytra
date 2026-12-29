@@ -79,6 +79,10 @@ func convert(_ model: VoiceModel, _ source: URL, _ target: URL, _ hop: Int) thro
 }
 
 let scoring = Scoring()
+/// While scoring, the sound waits this much longer, in seconds, so that the
+/// singer sees 2 seconds of the melody before it is heard.
+let melodyAhead = 2.2
+let wantsScore = OSAllocatedUnfairLock(initialState: false)
 let arguments = CommandLine.arguments
 guard arguments.count == 2 || arguments.count == 4 else { fail(Failure("usage: lytra-vocals <model> [<in> <out>]")) }
 
@@ -86,7 +90,9 @@ if arguments.count == 2 {
     // The app closes our input when it wants us to stop, and so does its death.
     Thread.detachNewThread {
         while let command = readLine() {
-            DispatchQueue.main.async { scoring.want(command == "score on") }
+            let on = command == "score on"
+            wantsScore.withLock { $0 = on }
+            DispatchQueue.main.async { scoring.want(on) }
         }
         exit(0)
     }
@@ -124,6 +130,7 @@ let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .
 // few times with more room, then give up and leave the original playing.
 let tooSlow = Failure("This Mac could not keep up, so the original sound is back.")
 var live: Live?
+var startedForScore = false
 var lastMissed = 0
 var reportedSound = false
 var starved: [(at: Double, samples: Int)] = []
@@ -133,8 +140,10 @@ func start(modelTime: Double) {
     scoring.follow(nil)
     if live?.close() == false { fail(tooSlow) }
     live = nil
+    startedForScore = wantsScore.withLock { $0 }
     do {
-        let next = try Live(model: model, hop: try hop(for: modelTime), modelTime: modelTime, failed: { fail($0) })
+        let next = try Live(model: model, hop: try hop(for: modelTime), modelTime: modelTime,
+                            ahead: startedForScore ? melodyAhead : 0, failed: { fail($0) })
         live = next
         lastMissed = 0
         starved = []
@@ -171,6 +180,10 @@ timer.setEventHandler {
     // Follow the person to another output, such as headphones.
     if let device = try? defaultOutput(), device != now.device || (try? sampleRate(of: device)) ?? now.rate != now.rate {
         start(modelTime: modelTime)
+        return
+    }
+    if wantsScore.withLock({ $0 }) != startedForScore {
+        start(modelTime: modelTime) // with the other delay
         return
     }
     scoring.checkMicrophone()

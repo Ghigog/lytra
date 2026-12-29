@@ -11,16 +11,15 @@
 <body data-state="idle" data-corner="topLeft">
   <main id="glass">
     <section id="song">
-      <img id="logo" src="logo.png" alt="" draggable="false">
       <div id="meta">
         <h1 id="title" dir="auto">Lytra</h1>
         <p id="artist" dir="auto"></p>
+        <canvas id="melody"></canvas>
         <p id="singing"><b></b> <span></span></p>
       </div>
     </section>
     <section id="stage">
       <div id="lines"></div>
-      <canvas id="melody"></canvas>
       <div id="plain"><p id="plain-text" dir="auto"></p></div>
       <div id="notice">
         <p id="notice-head" dir="auto"></p>
@@ -41,6 +40,6 @@
     <div data-edge="n"></div><div data-edge="e"></div><div data-edge="s"></div><div data-edge="w"></div>
     <div data-edge="nw"></div><div data-edge="ne"></div><div data-edge="se"></div><div data-edge="sw"></div>
   </div>
-  <div id="handle" role="button" aria-label="Move, resize or change corner"><span></span></div>
+  <div id="handle" role="button" aria-label="Move, resize or change corner"><span><i></i></span></div>
 </body>
 </html>

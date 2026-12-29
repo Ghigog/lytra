@@ -94,6 +94,10 @@ the microphone. Start the app with `--score` to turn it on at once.
 - `crates/score` takes the played sound out of the microphone's (WebRTC's echo canceller, from `sonora`), finds both pitches
   (SwiftF0; `model/export.py` made the model file) and compares them note by note. Any octave is right, and being up to half a
   second late throughout costs nothing. Half a semitone off gets full points, one and a half none.
+- While it is on, the sound waits another 2 seconds, so that the melody can be shown before it is heard (`melodyAhead` in
+  `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. The singer's own pitch is
+  known about 0.3 seconds late.
+- The score is how well the sung notes matched, times how much of the song was sung. Four fifths counts as all of it.
 - Sound stays in memory: nothing is stored or sent anywhere.
 - It has been tuned with altered recordings of singers, not yet with people.
 

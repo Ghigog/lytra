@@ -1,0 +1,49 @@
+//! The two pitch lines to draw.
+
+use serde::Serialize;
+
+use crate::pitch::{HOP, RATE};
+
+/// Shorter sounds are clicks and breaths, and shorter holes are hard consonants.
+const SHORTEST: usize = 3;
+
+/// When, in seconds of the timeline, and the pitch in semitones, if anyone sings then.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Point(pub f32, pub Option<f32>);
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Melody {
+    /// Forget earlier points: the timeline starts again.
+    pub restart: bool,
+    /// What is heard now, in seconds. Known while the microphone is on.
+    pub now: Option<f64>,
+    pub original: Vec<Point>,
+    pub singer: Vec<Point>,
+}
+
+/// Turns frames into points, two frames late, without jumps that last a moment.
+#[derive(Default)]
+pub struct Line {
+    made: usize,
+    recent: Vec<Option<f32>>,
+}
+
+impl Line {
+    pub fn push(&mut self, start: i64, pitches: impl Iterator<Item = Option<f32>>) -> Vec<Point> {
+        const AROUND: usize = 2 * SHORTEST - 1;
+        self.recent.extend(pitches);
+        let mut points = Vec::new();
+        while self.recent.len() >= AROUND {
+            let mut near: Vec<f32> = self.recent[..AROUND].iter().flatten().copied().collect();
+            near.sort_unstable_by(f32::total_cmp);
+            let pitch = (near.len() >= SHORTEST).then(|| near[near.len() / 2]);
+            // The first frames have nothing before them, which only matters for a moment.
+            let frame = self.made + AROUND / 2;
+            let at = (start + (frame * HOP) as i64) as f64 / RATE as f64;
+            points.push(Point(at as f32, pitch));
+            self.recent.remove(0);
+            self.made += 1;
+        }
+        points
+    }
+}

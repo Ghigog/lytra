@@ -199,10 +199,13 @@ pub fn hear(app: &AppHandle, sound: Sound) {
             }
             Sound::Original { at, voice, played } => {
                 scorer.original(at, &voice, &played);
+                let _ = app.emit("melody", scorer.melody());
                 return;
             }
             Sound::Singer { at, sound } => {
-                if let Some(hint) = scorer.microphone(at, &sound, song_ms) {
+                let hint = scorer.microphone(at, &sound, song_ms);
+                let _ = app.emit("melody", scorer.melody());
+                if let Some(hint) = hint {
                     let score = scorer.rating().map(|r| r.score);
                     println!("singing: {hint:?}, {score:?} so far");
                     state.view.score = score;

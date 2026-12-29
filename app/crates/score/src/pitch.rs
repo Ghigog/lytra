@@ -13,8 +13,9 @@ pub const HOP: usize = 256;
 /// Frames whose result changes when what comes before or after them is missing.
 const LEFT: usize = 11;
 const RIGHT: usize = 10;
-/// Frames that one run returns, and frames that it looks at.
-const NEW: usize = 22;
+/// Frames that one run returns, and frames that it looks at. Fewer show the
+/// singer's pitch sooner, more take less work.
+const NEW: usize = 11;
 const FRAMES: usize = LEFT + NEW + RIGHT;
 
 const BANDS: usize = 128;

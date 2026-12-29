@@ -2,10 +2,12 @@ import { connect } from './bridge.js';
 import { createClock, lineIndexAt } from './timeline.js';
 import { createLyricsView } from './lyrics-view.js';
 import { setupHandle } from './handle.js';
+import { createMelody } from './melody.js';
 
 const $ = (id) => document.getElementById(id);
 const clock = createClock();
 const view = createLyricsView($('lines'));
+const melody = createMelody($('melody'));
 
 let song = { kind: 'idle' };
 let lyrics = { kind: 'none' };
@@ -44,6 +46,10 @@ const setText = (node, text) => {
 function fitSong() {
   const meta = $('meta');
   meta.style.width = '';
+  if (document.body.classList.contains('melody')) {
+    meta.style.width = '100vw'; // the grid allows less
+    return;
+  }
   const room = meta.getBoundingClientRect().width;
   const range = document.createRange();
   let widest = 0;
@@ -141,6 +147,16 @@ function showSinging({ on, score, hint }) {
   setText(node.firstElementChild, score == null ? '' : `${score}`);
   setText(node.lastElementChild, hints[hint] || (score == null ? 'Sing along' : ''));
   fitSong();
+  if (!on) melody.clear();
+  makeRoom();
+}
+
+/** The melody appears once there is one to follow, as wide as the song's part can be. */
+function makeRoom() {
+  const wanted = !$('singing').hidden && melody.running;
+  if (wanted === document.body.classList.contains('melody')) return;
+  document.body.classList.toggle('melody', wanted);
+  fitSong();
 }
 
 const verdicts = [[90, 'Superstar!'], [75, 'Great singing'], [55, 'Nice one'], [35, 'Getting there'], [0, 'Keep practising']];
@@ -150,7 +166,7 @@ let ratingTimer = null;
 function showRating({ title, score, pitch, sung }) {
   setText($('rating-score'), `${score}`);
   setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
-  setText($('rating-detail'), `${title}: ${pitch}% in tune, ${sung}% of it sung`);
+  setText($('rating-detail'), `${title}: ${pitch}% in tune × ${sung}% sung`);
   document.body.classList.add('rated');
   clearTimeout(ratingTimer);
   ratingTimer = setTimeout(() => document.body.classList.remove('rated'), 8000);
@@ -159,6 +175,10 @@ function showRating({ title, score, pitch, sung }) {
 function onEvent(name, payload) {
   if (name === 'singing') return showSinging(payload);
   if (name === 'rating') return showRating(payload);
+  if (name === 'melody') {
+    melody.add(payload);
+    return makeRoom();
+  }
   if (name === 'overlay') {
     document.body.dataset.corner = payload.corner;
     document.body.classList.toggle('resizing', payload.resizing);

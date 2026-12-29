@@ -18,7 +18,7 @@ try() { # <name> <singer>
     LYTRA_VOCALS_ANY_SPEED=1 LYTRA_SINGER=$2 "$helper" "$model" < /tmp/hold > "$log" 2>&1 & local pid=$!
     echo "score on" >&3
     for _ in $(seq 200); do grep -qE '"(microphone|noMicrophone|failed)"' "$log" && break; sleep 1; done
-    local delay; delay=$(sed -nE 's/.*"delayMs":([0-9]+).*/\1/p' "$log" | head -1)
+    local delay; delay=$(sed -nE 's/.*"delayMs":([0-9]+).*/\1/p' "$log" | tail -1)
     afplay "$out/long-mix.wav"
     sleep $((delay / 1000 + 3))
     kill $pid; exec 3>&-

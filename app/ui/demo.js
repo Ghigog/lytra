@@ -51,8 +51,7 @@ const states = {
 const corners = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 
 /** ?melody shows the pitch line, with an invented tune and singer. */
-async function showMelody(from, playing) {
-  const { createMelody } = await import('./melody.js');
+function showMelody(from, playing, emit) {
   const tune = [0, 2, 4, 7, 5, 4, 2, 4, 7, 9, 7, 5, 4, 2, 0, -1, 0, 4, 5, 7, 9, 12, 9, 7];
   const original = [], singer = [];
   let n = 0, pitch = 60;
@@ -70,13 +69,17 @@ async function showMelody(from, playing) {
     original.push([original.at(-1)[0] + 0.01, null]);
     singer.push([singer.at(-1)[0] + 0.01, null]);
   }
-  const draw = createMelody(document.getElementById('melody'));
   const started = performance.now();
-  const frame = () => {
-    draw(from + (playing ? (performance.now() - started) / 1000 : 0), original, singer);
-    if (playing) requestAnimationFrame(frame);
+  let sent = 0;
+  const tell = () => {
+    const now = from + (playing ? (performance.now() - started) / 1000 : 0);
+    const next = singer.findIndex(([t]) => t > now - (playing ? 0.25 : 0));
+    emit('melody', { restart: !sent, now, original: sent ? [] : original, singer: singer.slice(sent, next) });
+    sent = next;
   };
-  frame();
+  tell();
+  tell();
+  if (playing) setInterval(tell, 100);
 }
 
 export function startDemo(params, emit) {
@@ -98,14 +101,13 @@ export function startDemo(params, emit) {
       playing,
     };
 
-  document.body.classList.toggle('melody', params.has('melody'));
   emit('overlay', { ...overlay });
   emit('song', song());
   emit('lyrics', state.lyrics);
   // ?hint=low&score=72 shows scoring, ?rating=86 the end of a song.
   const score = params.has('score') ? Number(params.get('score')) : null;
   if (params.has('hint')) emit('singing', { on: true, score, hint: params.get('hint') || null });
-  if (params.has('melody')) showMelody(from / 1000, playing);
+  if (params.has('melody')) showMelody(from / 1000, playing, emit);
   if (params.has('rating')) emit('rating', { title: meta.title, score: Number(params.get('rating')), pitch: 91, sung: 94 });
   if (playing && !state.song) setInterval(() => emit('song', song()), 2000);
 

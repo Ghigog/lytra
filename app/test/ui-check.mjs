@@ -354,16 +354,39 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.equal((await singing.innerText()).trim(), 'Sing along');
   await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
   assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '72 A bit low ↓');
+  const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
+  const stage = (await box('#stage')).left;
+  const points = Array.from({ length: 60 }, (_, i) => [7 + i / 10, i % 20 < 3 ? null : 60 + (i % 7)]);
+  assert.equal(await page.locator('#melody').isVisible(), false);
+  await emit(page, 'melody', { restart: true, now: 10, original: points, singer: points.slice(0, 28).map(([t, p]) => [t, p && p - 12]) });
+  assert.equal(await page.locator('#melody').isVisible(), true);
+  // Between the song's name and the score, and as wide as that side.
+  const [artist, drawn, points_, side] = [await box('#artist'), await box('#melody'), await box('#singing'), await box('#song')];
+  assert.ok(artist.bottom - 5 <= drawn.top && drawn.bottom <= points_.top && points_.bottom <= side.bottom, JSON.stringify([artist, drawn, points_]));
+  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 40, JSON.stringify([drawn, side]));
+  assert.ok(await page.locator('.line.current').isVisible());
+  await page.waitForTimeout(100);
+  // An octave lower is right, so the singer's line is green.
+  const green = await page.locator('#melody').evaluate((c) => {
+    const { data } = c.getContext('2d').getImageData(0, 0, c.width / 2 - 20, c.height);
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) count += data[i] === 0x7d && data[i + 1] === 0xff && data[i + 2] === 0xb2;
+    return count;
+  });
+  assert.ok(green > 100, `${green}`);
   await page.clock.install();
   await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
   assert.equal(await page.locator('#rating').isVisible(), true);
   assert.equal(await page.locator('#lines').isVisible(), false);
   assert.equal(await page.locator('#rating-head').textContent(), 'Great singing');
+  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung');
   await page.clock.fastForward(9000);
   assert.equal(await page.locator('#rating').isVisible(), false);
   assert.equal(await page.locator('#lines').isVisible(), true);
   await emit(page, 'singing', { on: false, score: null, hint: null });
   assert.equal(await singing.isVisible(), false);
+  assert.equal(await page.locator('#melody').isVisible(), false);
+  assert.ok((await box('#stage')).left <= stage);
   await page.close();
 });
 

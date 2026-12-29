@@ -179,7 +179,8 @@ final class Live {
     /// The longest that a recent hop took the model, in seconds.
     var slowestHop: Double { slowest.withLock { $0 } }
 
-    init(model: VoiceModel, hop: Int, modelTime: Double, failed: @escaping (Error) -> Void) throws {
+    /// `ahead` is extra delay, so that what comes next is known that much earlier.
+    init(model: VoiceModel, hop: Int, modelTime: Double, ahead: Double, failed: @escaping (Error) -> Void) throws {
         device = try defaultOutput()
         let output = try uid(of: device)
 
@@ -190,7 +191,7 @@ final class Live {
         description.muteBehavior = .mutedWhenTapped
 
         let remover = Remover(window: model.window, hop: hop, separate: model.voice)
-        delay = Double(remover.delay) / VoiceModel.sampleRate + modelTime * 1.5 + 0.15
+        delay = Double(remover.delay) / VoiceModel.sampleRate + modelTime * 1.5 + 0.15 + ahead
 
         try check(AudioHardwareCreateProcessTap(description, &tap), "Listening to other apps")
         do {

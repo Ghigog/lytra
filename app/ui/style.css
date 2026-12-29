@@ -43,7 +43,7 @@ html, body {
   display: grid;
   grid-template-columns: fit-content(30%) minmax(0, 1fr); /* the song takes only the room its text needs */
   column-gap: clamp(18px, 2.4vw, 32px);
-  padding: 8px clamp(20px, 3.4vw, 40px) 8px clamp(28px, 3.4vw, 40px);
+  padding: 8px clamp(20px, 3.4vw, 40px) 8px clamp(32px, 4vw, 44px);
   border-radius: clamp(20px, 14vh, 36px);
   isolation: isolate;
   overflow: hidden;
@@ -88,19 +88,12 @@ html, body {
 #song {
   display: flex;
   align-items: center;
-  gap: clamp(4px, 1vw, 12px);
   min-width: 0;
-}
-
-#logo {
-  width: clamp(28px, min(25vh, 6vw), 76px);
-  aspect-ratio: 1;
-  flex: none;
-  filter: saturate(1.6) contrast(1.15) drop-shadow(0 1px 1px rgb(10 50 100 / .5));
+  min-height: 0;
 }
 
 #meta { min-width: 0; flex: 0 1 auto; }
-#title, #artist { text-align: left; padding: 0 var(--glow); margin: 0 calc(-1 * var(--glow)); } /* right-to-left names stay beside the mark */
+#title, #artist { text-align: left; padding: 0 var(--glow); margin: 0 calc(-1 * var(--glow)); } /* right-to-left names too */
 
 #title {
   font-size: clamp(12.5px, min(10vh, 2.5vw), 30px);
@@ -125,6 +118,15 @@ html, body {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* the original's melody and the singer's, between the song's name and the score */
+#melody { display: none; width: 100%; flex: 1 1 0; min-height: 24px; max-height: 40vh; margin-top: 4px;
+  --fade: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); -webkit-mask-image: var(--fade); mask-image: var(--fade); }
+body.melody #meta { display: flex; flex-direction: column; justify-content: center; align-self: stretch; }
+body.melody #meta > * { flex-shrink: 0; }
+body.melody #melody { display: block; }
+body.melody #title { -webkit-line-clamp: 2; }
+@media (max-height: 150px) { body.melody #title { -webkit-line-clamp: 1; } }
 
 /* how the singing goes: a small glass bead with the score, then a hint */
 #singing {
@@ -154,12 +156,8 @@ html, body {
 #singing[data-hint="spotOn"], #singing[data-hint="nice"] { --bead: #0b7f6b; }
 #singing:is([data-hint="low"], [data-hint="high"], [data-hint="offTune"]) { --bead: #7440e0; }
 
-/* In narrow windows the words matter more than the mark. */
 @media (max-width: 560px) {
   #glass { grid-template-columns: fit-content(31%) minmax(0, 1fr); }
-  #song { flex-direction: column; align-items: flex-start; justify-content: center; }
-  #logo { width: 32px; margin-bottom: -2px; }
-  #meta { flex: none; max-width: 100%; }
   #title { -webkit-line-clamp: 2; }
 }
 
@@ -334,21 +332,30 @@ body[data-corner="topRight"] #handle span { translate: -1px 1px; }
 body[data-corner="bottomRight"] #handle span { translate: -1px -2px; }
 
 #handle span {
-  width: 15px;
-  height: 15px;
+  width: 25px;
+  height: 25px;
   border-radius: 50%;
   background:
-    radial-gradient(60% 40% at 50% 20%, #fff 30%, rgb(255 255 255 / 0) 100%),
-    radial-gradient(circle at 50% 80%, #b9f6ff, #4fb8e8 45%, #3567c4);
+    radial-gradient(70% 42% at 50% 16%, rgb(255 255 255 / .85) 20%, rgb(255 255 255 / 0) 100%),
+    radial-gradient(circle at 50% 95%, #7fe6f7, #2f8fdc 48%, #2050ae);
   box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 1px 4px 1px rgb(6 30 70 / .5);
   transition: transform .15s;
 }
-#handle:hover span { transform: scale(1.18); }
+/* the logo, as if engraved in white */
+#handle i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #fff;
+  -webkit-mask: url(logo.png) center / 82% no-repeat;
+  mask: url(logo.png) center / 82% no-repeat;
+}
+#handle:hover span { transform: scale(1.1); }
 
 body.resizing #handle span {
   background:
     radial-gradient(60% 40% at 50% 20%, #fff 30%, rgb(255 255 255 / 0) 100%),
-    radial-gradient(circle at 50% 80%, #ffd6fb, #a266f0 45%, #5526c4);
+    radial-gradient(circle at 50% 95%, #f3b6ff, #8f52ea 48%, #4a1fb0);
   box-shadow: 0 0 0 2px #fff, 0 0 0 4px #7440e0, 0 1px 5px 3px rgb(6 30 70 / .4);
 }
 
@@ -413,11 +420,3 @@ html[data-demo-bg="photo"] {
     conic-gradient(from 210deg at 40% 60%, #14523c, #7fb56a, #e9e2c8, #3b77b5, #16233f, #14523c);
 }
 html[data-demo-bg] body { background: transparent; }
-
-/* ---- the original's melody and the singer's, under the lyrics ---- */
-
-#stage > #melody { inset: auto 0 0; width: 100%; height: 46%; -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); }
-body.melody #stage > #melody { display: block; }
-body.melody #stage > #lines { bottom: 48%; }
-body.melody { --lyric: clamp(14px, min(12.5vh, 3.6vw), 40px); }
-body.rated #stage > #melody { display: none; }
