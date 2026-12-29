@@ -363,7 +363,7 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   // Between the song's name and the score, and as wide as that side.
   const [artist, drawn, points_, side] = [await box('#artist'), await box('#melody'), await box('#singing'), await box('#song')];
   assert.ok(artist.bottom - 5 <= drawn.top && drawn.bottom <= points_.top && points_.bottom <= side.bottom, JSON.stringify([artist, drawn, points_]));
-  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 40, JSON.stringify([drawn, side]));
+  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 14 && drawn.height < 26, JSON.stringify([drawn, side]));
   assert.ok(await page.locator('.line.current').isVisible());
   await page.waitForTimeout(100);
   // An octave lower is right, so the singer's line is green.
@@ -373,7 +373,7 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
     for (let i = 0; i < data.length; i += 4) count += data[i] === 0x7d && data[i + 1] === 0xff && data[i + 2] === 0xb2;
     return count;
   });
-  assert.ok(green > 100, `${green}`);
+  assert.ok(green > 30, `${green}`);
   await page.clock.install();
   await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
   assert.equal(await page.locator('#rating').isVisible(), true);

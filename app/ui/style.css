@@ -9,6 +9,7 @@
   --sung: #5fdcff;
   --edge: #0b2545; /* the outline */
   --glow: 12px; /* room for the outline wherever text is clipped */
+  --title: clamp(12.5px, min(10vh, 2.5vw), 30px);
   --lyric: clamp(16px, min(14.5vh, 4.3vw), 46px);
   font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display",
     "Helvetica Neue", "Noto Sans", sans-serif;
@@ -96,7 +97,7 @@ html, body {
 #title, #artist { text-align: left; padding: 0 var(--glow); margin: 0 calc(-1 * var(--glow)); } /* right-to-left names too */
 
 #title {
-  font-size: clamp(12.5px, min(10vh, 2.5vw), 30px);
+  font-size: var(--title);
   font-weight: 700;
   line-height: 1.22;
   letter-spacing: -.005em;
@@ -120,13 +121,17 @@ html, body {
 }
 
 /* the original's melody and the singer's, between the song's name and the score */
-#melody { display: none; width: 100%; flex: 1 1 0; min-height: 24px; max-height: 40vh; margin-top: 4px;
-  --fade: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); -webkit-mask-image: var(--fade); mask-image: var(--fade); }
-body.melody #meta { display: flex; flex-direction: column; justify-content: center; align-self: stretch; }
-body.melody #meta > * { flex-shrink: 0; }
+#melody {
+  display: none;
+  width: 100%;
+  height: calc(var(--title) * 1.22); /* one row of the title */
+  margin-top: 5px;
+  --fade: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent);
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+}
 body.melody #melody { display: block; }
 body.melody #title { -webkit-line-clamp: 2; }
-@media (max-height: 150px) { body.melody #title { -webkit-line-clamp: 1; } }
 
 /* how the singing goes: a small glass bead with the score, then a hint */
 #singing {
