@@ -22,7 +22,13 @@ const BANDS: usize = 128;
 const STEPS: usize = 95;
 const WINDOWS: [usize; 3] = [1024, 2048, 512];
 /// The network answers at random where there is no sound at all.
-const SILENCE: f32 = 1e-3;
+const SILENCE: f32 = 1e-4;
+/// The network misses quiet voices, so it gets all sound as loud as this. It
+/// follows the loudest part of the last seconds, falling this much per second.
+const LOUD: f32 = 0.1;
+const FALL_DB: f32 = 6.0;
+/// Sound that is quieter than this stays quiet: it is noise.
+const NOISE: f32 = 1e-3;
 
 /// What was sung during 16 ms.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -290,6 +296,8 @@ pub struct PitchStream {
     detector: Arc<Detector>,
     /// Starts 1024 samples before frame `next - LEFT`.
     waiting: Vec<f32>,
+    /// How loud the loud parts lately were (their root mean square).
+    loud: f32,
 }
 
 impl PitchStream {
@@ -297,6 +305,7 @@ impl PitchStream {
         Self {
             detector,
             waiting: vec![0.0; 1024 + LEFT * HOP],
+            loud: LOUD,
         }
     }
 
@@ -308,7 +317,16 @@ impl PitchStream {
             let found = if self.waiting[..needed].iter().all(|v| v.abs() < SILENCE) {
                 [(0.0, 0.0); FRAMES]
             } else {
-                self.detector.run(&self.waiting[..needed])
+                let loudest = self.waiting[..needed]
+                    .chunks(HOP)
+                    .map(|part| part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32)
+                    .fold(0.0, f32::max)
+                    .sqrt();
+                let fall = FALL_DB / 20.0 * (NEW * HOP) as f32 / RATE as f32;
+                self.loud = loudest.max(self.loud * 10f32.powf(-fall)).max(NOISE);
+                let gain = LOUD / self.loud;
+                let even: Vec<f32> = self.waiting[..needed].iter().map(|v| v * gain).collect();
+                self.detector.run(&even)
             };
             for (t, &(pitch, confidence)) in found.iter().enumerate().skip(LEFT).take(NEW) {
                 let around = &self.waiting[1024 + t * HOP - HOP..1024 + t * HOP + HOP];

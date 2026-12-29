@@ -2003,6 +2003,7 @@ dependencies = [
  "rustfft",
  "serde",
  "sonora",
+ "sonora-aec3",
 ]
 
 [[package]]

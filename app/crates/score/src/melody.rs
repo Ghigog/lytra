@@ -4,9 +4,6 @@ use serde::Serialize;
 
 use crate::pitch::{HOP, RATE};
 
-/// Shorter sounds are clicks and breaths, and shorter holes are hard consonants.
-const SHORTEST: usize = 3;
-
 /// When, in seconds of the timeline, and the pitch in semitones, if anyone sings then.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Point(pub f32, pub Option<f32>);
@@ -21,29 +18,38 @@ pub struct Melody {
     pub singer: Vec<Point>,
 }
 
-/// Turns frames into points, two frames late, without jumps that last a moment.
-#[derive(Default)]
+/// Turns frames into points, without the jumps that last a moment: clicks,
+/// breaths, hard consonants and mistaken octaves.
 pub struct Line {
+    /// Each point is the middle one of this many frames on each side of it.
+    side: usize,
     made: usize,
     recent: Vec<Option<f32>>,
 }
 
 impl Line {
+    pub fn new(side: usize) -> Self {
+        Self {
+            side,
+            made: 0,
+            recent: Vec::new(),
+        }
+    }
+
     pub fn push(&mut self, start: i64, pitches: impl Iterator<Item = Option<f32>>) -> Vec<Point> {
-        const AROUND: usize = 2 * SHORTEST - 1;
+        let around = 2 * self.side + 1;
         self.recent.extend(pitches);
         let mut points = Vec::new();
-        while self.recent.len() >= AROUND {
-            let mut near: Vec<f32> = self.recent[..AROUND].iter().flatten().copied().collect();
+        for part in self.recent.windows(around) {
+            let mut near: Vec<f32> = part.iter().flatten().copied().collect();
             near.sort_unstable_by(f32::total_cmp);
-            let pitch = (near.len() >= SHORTEST).then(|| near[near.len() / 2]);
-            // The first frames have nothing before them, which only matters for a moment.
-            let frame = self.made + AROUND / 2;
+            let pitch = (near.len() > self.side).then(|| near[near.len() / 2]);
+            let frame = self.made + self.side;
             let at = (start + (frame * HOP) as i64) as f64 / RATE as f64;
             points.push(Point(at as f32, pitch));
-            self.recent.remove(0);
             self.made += 1;
         }
+        self.recent.drain(..points.len());
         points
     }
 }

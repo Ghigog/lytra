@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use sonora::config::EchoCanceller;
 use sonora::{AudioProcessing, Config, StreamConfig};
+use sonora_aec3::config::EchoCanceller3Config;
 
 use melody::Line;
 pub use melody::{Melody, Point};
@@ -28,7 +29,7 @@ const SHORTEST: usize = 8;
 const BREATH: usize = 10;
 const LONGEST: usize = 500;
 /// Sound that is this much quieter than the loud parts is what the vocal remover left over, or a backing voice.
-const FAINT_DB: f32 = 25.0;
+const FAINT_DB: f32 = 35.0;
 /// Echo cancelling works in steps of 10 ms.
 const STEP: usize = RATE / 100;
 /// Larger jumps in the microphone's timeline start everything again.
@@ -83,6 +84,9 @@ struct Original {
 /// The person at the microphone.
 struct Singer {
     track: Track,
+    /// Microphones are far quieter than music. This only ever goes down, when
+    /// something is too loud, as the canceller has to learn each change.
+    gain: f32,
     stream: PitchStream,
     canceller: AudioProcessing,
     /// Less than one `STEP`.
@@ -132,7 +136,7 @@ impl Original {
             frames: Vec::new(),
             first: 0,
             loudness: VecDeque::new(),
-            line: Line::default(),
+            line: Line::new(4),
         }
     }
 
@@ -149,7 +153,7 @@ impl Original {
             self.line.push(
                 self.track.start(),
                 new.iter()
-                    .map(|f| (f.confidence > 0.5 && f.loudness_db > faint).then_some(f.pitch)),
+                    .map(|f| (f.confidence > 0.4 && f.loudness_db > faint).then_some(f.pitch)),
             ),
         );
         self.frames.extend(new);
@@ -198,17 +202,33 @@ impl Singer {
             ..Default::default()
         };
         let mono = StreamConfig::new(RATE as u32, 1);
+        // Made for calls, the canceller rather loses some of the voice than
+        // lets any echo through. Here a little echo does no harm, as finding
+        // the pitch copes with it, but a lost voice does.
+        let mut gentle = EchoCanceller3Config::default();
+        gentle.ep_strength.default_gain = 0.1;
+        for tuning in [
+            &mut gentle.suppressor.normal_tuning,
+            &mut gentle.suppressor.nearend_tuning,
+        ] {
+            tuning.mask_lf.enr_transparent = 10.0;
+            tuning.mask_lf.enr_suppress = 20.0;
+            tuning.mask_hf.enr_transparent = 2.5;
+            tuning.mask_hf.enr_suppress = 5.0;
+        }
         Self {
             track: Track::default(),
+            gain: 12.0,
             stream: PitchStream::new(detector.clone()),
             canceller: AudioProcessing::builder()
+                .echo_canceller3_config(gentle)
                 .config(config)
                 .capture_config(mono)
                 .render_config(mono)
                 .build(),
             waiting: Vec::new(),
             frames: Vec::new(),
-            line: Line::default(),
+            line: Line::new(2),
         }
     }
 
@@ -275,7 +295,10 @@ impl Scorer {
         };
         let mut position =
             self.singer.track.range?.1 - (piece.len() + self.singer.waiting.len()) as i64;
-        self.singer.waiting.extend(piece);
+        let peak = piece.iter().fold(0.0f32, |peak, v| peak.max(v.abs()));
+        self.singer.gain = self.singer.gain.min(0.9 / peak.max(1e-6));
+        let gain = self.singer.gain;
+        self.singer.waiting.extend(piece.iter().map(|v| v * gain));
         let played_from = self.played.range.map_or(0, |r| r.1) - self.played_sound.len() as i64;
         let waiting = std::mem::take(&mut self.singer.waiting);
         let (steps, rest) = waiting.as_chunks::<STEP>();

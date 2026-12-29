@@ -9,3 +9,4 @@ repository.workspace = true
 rustfft = "6"
 serde.workspace = true
 sonora = "0.3"
+sonora-aec3 = "0.3"
