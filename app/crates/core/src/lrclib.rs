@@ -1,15 +1,17 @@
 //! Client for <https://lrclib.net>.
 //!
 //! Order of requests, stopping at the first synced result:
-//! 1. `/api/get` for each candidate, with album and length when known. The
+//! 1. For a video, `/api/search` for its whole title, as a video is often cut
+//!    differently from the song and some have records of their own.
+//! 2. `/api/get` for each candidate, with album and length when known. The
 //!    server only matches lengths within 2 s.
-//! 2. `/api/get` for each candidate without a length. Videos often differ from
+//! 3. `/api/get` for each candidate without a length. Videos often differ from
 //!    the album track: up to [`VIDEO_TOLERANCE_S`] the timings are used,
 //!    beyond that only the words are shown, as plain text.
-//! 3. `/api/search`, accepting only the same title and artist within
+//! 4. `/api/search`, accepting only the same title and artist within
 //!    [`SEARCH_TOLERANCE_S`].
 //!
-//! 4. When the synced result has no word timing, one more `/api/search` for the
+//! 5. When the synced result has no word timing, one more `/api/search` for the
 //!    same recording with word timing, or with words up to a later moment, as
 //!    some records carry the times of a shorter version. If that fails, the
 //!    synced result stands.
@@ -177,6 +179,8 @@ fn has_words(lines: &[LyricLine]) -> bool {
 /// The best result so far that is not synced lyrics.
 #[derive(Default)]
 struct Fallback {
+    /// What was found was made for this very recording.
+    exact: bool,
     plain: Option<String>,
     instrumental: bool,
 }
@@ -289,6 +293,24 @@ impl<H: HttpClient> LrclibClient<H> {
         }
     }
 
+    /// The records of this very video.
+    fn uploads(&self, song: &SongQuery) -> Result<Vec<Record>, String> {
+        let title = song.title.trim();
+        if !names::is_video(title) {
+            return Ok(Vec::new());
+        }
+        let Some(body) = self.request("/api/search", &[("track_name", title)])? else {
+            return Ok(Vec::new());
+        };
+        let mut records: Vec<Record> = parse_json(&body)?;
+        records.retain(|r| {
+            let same = |t: &String| normalise(t) == normalise(title);
+            let by = r.artist_name.as_deref().unwrap_or_default();
+            r.track_name.as_ref().is_some_and(same) && names::same_upload(title, &song.artist, by)
+        });
+        Ok(records)
+    }
+
     fn find(
         &self,
         song: &SongQuery,
@@ -303,7 +325,21 @@ impl<H: HttpClient> LrclibClient<H> {
         let duration =
             Some(song.duration_ms as f64 / 1000.0).filter(|d| (1.0..=3600.0).contains(d));
 
+        if duration.is_some() {
+            // It is only a better guess, so the rest may still work.
+            for record in self.uploads(song).unwrap_or_default() {
+                let fits = record.duration.is_some() && record.fits(duration, SEARCH_TOLERANCE_S);
+                if let Some(found) = fallback.take(&record, fits) {
+                    fallback.exact = true;
+                    return Ok(Some(found));
+                }
+            }
+        }
+
         for candidate in &candidates {
+            if !wanted() {
+                return Ok(None);
+            }
             let albums = if album.is_some() {
                 vec![album, None]
             } else {
@@ -370,6 +406,7 @@ impl<H: HttpClient> LrclibClient<H> {
         };
         let mut records = self.search(&candidate).unwrap_or_default();
         records.retain(|r| matches(&candidate, r));
+        records.extend(self.uploads(song).unwrap_or_default());
         records.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         records
     }
@@ -420,7 +457,9 @@ impl<H: HttpClient> LyricsLookup for LrclibClient<H> {
     fn lookup(&self, song: &SongQuery, wanted: &dyn Fn() -> bool) -> LyricsState {
         let mut fallback = Fallback::default();
         match self.find(song, wanted, &mut fallback) {
-            Ok(Some(LyricsState::Synced { lines })) if !has_words(&lines) && wanted() => {
+            Ok(Some(LyricsState::Synced { lines }))
+                if !has_words(&lines) && !fallback.exact && wanted() =>
+            {
                 LyricsState::Synced {
                     lines: self.improve(song, lines),
                 }
@@ -635,6 +674,46 @@ mod tests {
         let versions = c.versions(&song(341_000));
         let starts: Vec<_> = versions.iter().map(|v| v[0].start_ms).collect();
         assert_eq!(starts, [1000, 21_000, 420_000]);
+    }
+
+    /// Seen with "Virtual Insanity": the video is cut differently from the song.
+    #[test]
+    fn a_video_has_its_own_times() {
+        let title = "Mira Vale - Glass Harbor (Official Video)";
+        let video = move |artist: &str, duration: f64, synced: &str| {
+            let mut r = record(duration, Some(synced), None);
+            r["trackName"] = json!(title);
+            r["artistName"] = json!(artist);
+            r
+        };
+        let c = client(move |path, query| match path {
+            "/api/get" => reply(200, record(234.0, Some(SYNCED), None)),
+            _ if param(query, "artist_name").is_some() => {
+                reply(200, json!([record(234.0, Some(SYNCED), None)]))
+            }
+            _ => reply(
+                200,
+                json!([
+                    video("Somebody Else", 234.0, "[00:07.00]paper boats"),
+                    video("Mira Vale Official", 341.0, "[00:08.00]paper boats"),
+                    video("Mira Vale Official", 235.0, "[00:10.00]paper boats"),
+                ]),
+            ),
+        });
+        let first = |name: &str| {
+            let song = SongQuery {
+                title: name.into(),
+                artist: "MiraValeVEVO".into(),
+                album: String::new(),
+                duration_ms: 234_000,
+            };
+            match c.lookup(&song, &|| true) {
+                LyricsState::Synced { lines } => lines[0].start_ms,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(first(title), 10_000);
+        assert_eq!(first("Glass Harbor"), 1000);
     }
 
     /// Seen with "Virtual Insanity": 241 seconds long, with the words of 341.

@@ -2,13 +2,14 @@
 //! delayed sound. Shown only where the helper program is bundled: on the Mac.
 
 use std::path::PathBuf;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use lytra_vocals::{Status, Vocals};
 use tauri::menu::{CheckMenuItem, MenuItem};
 use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
-use crate::{log, singing, Playback};
+use crate::{log, plays, singing, Playback};
 
 pub struct Items {
     pub switch: CheckMenuItem<Wry>,
@@ -56,10 +57,12 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             Status::On { delay, .. } => delay,
             _ => Duration::ZERO,
         };
-        let delayed = &handle.state::<Playback>().delayed;
-        let changed = delayed.delay() != delay;
-        delayed.set_delay(delay);
-        if changed && !delay.is_zero() {
+        let playback = handle.state::<Playback>();
+        let changed = playback.delayed.delay() != delay;
+        // Asked first, as the song then stands still until it is heard.
+        let playing = plays(&playback.song.lock().unwrap_or_else(PoisonError::into_inner));
+        playback.delayed.set_delay(delay);
+        if changed && playing && !delay.is_zero() {
             let _ = handle.emit("starting", delay.as_millis() as u64);
         }
         let app = handle.clone();

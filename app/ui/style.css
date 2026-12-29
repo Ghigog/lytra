@@ -18,7 +18,7 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
 /* Drawn behind the letters, so it does not make them thinner. */
-#meta, .line, #plain-text, #notice, #help, #rating > div {
+#meta, .line, #plain-text, #notice, #help, #rating > div, #waiting > div {
   -webkit-text-stroke: .11em var(--edge);
   paint-order: stroke fill;
   stroke-linejoin: round;
@@ -275,13 +275,13 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
 }
 #help b { color: var(--ink); }
 
-/* ---- the rating at the end of a song ---- */
+/* ---- the rating at the end of a song, and the wait for the sound ---- */
 
-body.rated #stage > * { display: none; }
-#stage > #rating { align-items: center; gap: clamp(12px, 2.4vw, 28px); }
-body.rated #stage > #rating { display: flex; }
-#rating > div { min-width: 0; }
-#rating-score {
+body:is(.rated, .waiting) #stage > * { display: none; }
+#stage > :is(#rating, #waiting) { align-items: center; gap: clamp(12px, 2.4vw, 28px); }
+body.rated:not(.waiting) #stage > #rating, body.waiting #stage > #waiting { display: flex; }
+:is(#rating, #waiting) > div { min-width: 0; }
+#rating-score, #waiting-seconds {
   flex: none;
   min-width: 2.1em;
   padding: 0 .3em;
@@ -297,8 +297,8 @@ body.rated #stage > #rating { display: flex; }
     radial-gradient(circle at 50% 100%, #46d3e6, #3567c4 55%, #5526c4);
   box-shadow: 0 0 0 2px rgb(255 255 255 / .9), 0 2px 8px 1px rgb(6 30 70 / .45);
 }
-#rating-head { font-size: calc(var(--lyric) * .9); font-weight: 700; line-height: 1.25; }
-#rating-detail {
+#rating-head, #waiting-head { font-size: calc(var(--lyric) * .9); font-weight: 700; line-height: 1.25; }
+#rating-detail, #waiting-detail {
   font-size: clamp(11.5px, min(8vh, 2vw), 19px);
   font-weight: 500;
   line-height: 1.35;

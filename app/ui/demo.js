@@ -115,10 +115,11 @@ export function startDemo(params, emit) {
   emit('overlay', { ...overlay });
   emit('song', song());
   emit('lyrics', state.lyrics);
-  // ?hint=low&score=72 shows scoring, ?rating=86 the end of a song.
+  // ?hint=low&score=72 shows scoring, ?rating=86 the end of a song, ?paused&wait=5000 the wait for the sound.
   const score = params.has('score') ? Number(params.get('score')) : null;
   if (params.has('hint')) emit('singing', { on: true, score, hint: params.get('hint') || null });
   if (params.has('melody')) showMelody(from / 1000, playing, emit);
+  if (params.has('wait')) emit('starting', Number(params.get('wait')));
   if (params.has('rating')) emit('rating', { title: meta.title, score: Number(params.get('rating')), pitch: 91, sung: 94 });
   if (playing && !state.song) setInterval(() => emit('song', song()), 2000);
 

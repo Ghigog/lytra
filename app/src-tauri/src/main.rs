@@ -156,7 +156,9 @@ fn start_playback(app: &AppHandle) {
             log::line(&format!("song: skipped {} ms ago", ago.as_millis()));
             vocals::skip(&source_app, ago);
             singing::skip(&source_app, delay.saturating_sub(ago));
-            let _ = source_app.emit("starting", delay.as_millis() as u64);
+            if plays(&event) {
+                let _ = source_app.emit("starting", delay.as_millis() as u64);
+            }
         }
     });
     let playback = app.state::<Playback>();
@@ -164,6 +166,10 @@ fn start_playback(app: &AppHandle) {
         .source
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+}
+
+fn plays(event: &SourceEvent) -> bool {
+    matches!(event, SourceEvent::NowPlaying(song) if song.playing)
 }
 
 fn main() {

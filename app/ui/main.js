@@ -22,12 +22,12 @@ let mode = '';
 let timer = null;
 let shown = -1; // the current line on screen
 
-/** After a skip or a pause the sound takes a few seconds, so say so in place of the artist. */
+/** After a skip or a pause the sound takes a few seconds, so count down in place of the lyrics. */
 let startsAt = 0;
 let startTimer = null;
 function starting() {
   const seconds = Math.ceil((startsAt - performance.now()) / 1000);
-  return seconds > 0 && !song.playing ? `Starts in ${seconds}…` : '';
+  return song.kind === 'nowPlaying' && seconds > 0 && !song.playing ? String(seconds) : '';
 }
 function countDown() {
   clearTimeout(startTimer);
@@ -90,9 +90,13 @@ function render(retime = false, moved = retime) {
   const playingSong = song.kind === 'nowPlaying';
   const named = $('title').textContent + '\n' + $('artist').textContent;
   setText($('title'), playingSong ? song.title : 'Lytra');
-  setText($('artist'), playingSong ? starting() || song.artist : mode === 'idle' ? 'Play a song to start' : '');
+  setText($('artist'), playingSong ? song.artist : mode === 'idle' ? 'Play a song to start' : '');
   if (named !== $('title').textContent + '\n' + $('artist').textContent) fitSong();
   $('title').title = playingSong ? song.title : '';
+
+  const wait = starting();
+  document.body.classList.toggle('waiting', !!wait);
+  if (wait) setText($('waiting-seconds'), wait);
 
   if (notices[mode]) {
     const [head, detail] = notices[mode]();

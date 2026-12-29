@@ -79,8 +79,18 @@ pub fn hear(app: &AppHandle, ahead_ms: i64, levels: &[f32]) {
     let known = shown.is_some();
     let versions: Vec<_> = shown.into_iter().chain(state.versions.clone()).collect();
     let place = state.heard.place(&versions, known);
+    let guess = state.heard.guess;
     drop(state);
     let took = began.elapsed();
+    if let Some(guess) = guess {
+        log::line(&format!(
+            "lyrics: likeliest is version {} of {}, {} ms later, sure by {:.1}",
+            guess.version + 1,
+            versions.len(),
+            guess.shift_ms,
+            guess.sure
+        ));
+    }
     if let Some(place) = place {
         log::line(&format!(
             "lyrics: moved to version {} of {}, {} ms later, sure by {:.1}. Took {took:?}",

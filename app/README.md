@@ -117,15 +117,16 @@ the microphone. Start the app with `--score` to turn it on at once.
 `cargo run --release -p lytra-score --example score` scores recordings.
 
 **Lyrics for another version.** Some LRCLIB records have the length of one version and the times of another. `core/src/lrclib.rs`
-ignores times that go on after the song is over, and prefers those that last as long as the song. Videos may also have a scene
-before the music. So while vocal removal is on, `core/src/align.rs` compares when the voice is loud with every version of the
+ignores times that go on after the song is over, and prefers those that last as long as the song. A video is looked up by
+its whole title first, as some have times of their own. Videos may also have a scene before the music. So while vocal removal is on, `core/src/align.rs` compares when the voice is loud with every version of the
 lyrics at every shift, and moves the lyrics once that is clear, often within a minute. It has nothing to go by without vocal
 removal, and one shift cannot follow a song that was cut in the middle until the part before the cut is 2 minutes ago.
 `crates/core/model/fit.py` made the model from real songs, and `cargo run --release -p lytra-core --example align` tries it.
 `cargo run -p lytra-core --example lyrics -- <artist> <title> <seconds>` shows what the lyrics service has.
 
 **Skipping.** Sound is heard seconds after the player plays it. When the person changes the song or jumps, `crates/core/src/delay.rs`
-notices, the helper drops the sound that is still on its way, and the new song shows at once with a countdown until it is heard.
+notices, the helper drops the sound that is still on its way, and the new song shows at once. Until it is heard, a countdown takes the place of the lyrics and says why there is a wait.
+The same goes for turning vocal removal on and for going on after a pause.
 A song that ends by itself is heard to the end.
 
 **Log.** "Show log file" in the menu opens it. On the Mac it is `~/Library/Logs/com.ghigog.lytra/lytra.log`. It says what Lytra did,

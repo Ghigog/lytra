@@ -57,6 +57,8 @@ pub struct Heard {
     end: usize,
     /// What the comparison before this one found.
     before: Option<Place>,
+    /// The likeliest place in the last comparison, however sure. For the log.
+    pub guess: Option<Place>,
 }
 
 /// A better place for the lyrics.
@@ -154,7 +156,8 @@ impl Heard {
         place.filter(|new| before.is_some_and(|old| agrees(&old, new)))
     }
 
-    fn compare(&self, versions: &[Vec<LyricLine>], shown: bool) -> Option<Place> {
+    fn compare(&mut self, versions: &[Vec<LyricLine>], shown: bool) -> Option<Place> {
+        self.guess = None;
         let evidence = self.evidence()?;
         let spans: Vec<Vec<(i64, i64)>> = versions.iter().map(|v| steps(v)).collect();
         // For every version, how likely each shift is.
@@ -191,11 +194,13 @@ impl Heard {
         let stays = shown
             && (version == 0 && shift.abs() <= SAME
                 || evidence.alike(&spans[version], shift, &spans[0], 0));
-        (sure >= SURE && !stays).then_some(Place {
+        let place = Place {
             version,
             shift_ms: shift * STEP_MS as i64,
             sure,
-        })
+        };
+        self.guess = Some(place);
+        (sure >= SURE && !stays).then_some(place)
     }
 }
 

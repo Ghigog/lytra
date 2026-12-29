@@ -498,22 +498,41 @@ await check('stopping after the last words asks for the rating', async () => {
 await check('a skip counts down to the sound', async () => {
   const page = await open('', { tauri: true });
   await emit(page, 'song', song(0, { playing: false }));
-  const artist = await page.locator('#artist').textContent();
+  const wait = page.locator('#waiting');
+  const seconds = () => page.locator('#waiting-seconds').textContent();
+  assert.ok(!(await wait.isVisible()));
   await emit(page, 'starting', 1500);
-  assert.equal(await page.locator('#artist').textContent(), 'Starts in 2…');
+  assert.ok(await wait.isVisible());
+  assert.ok(!(await page.locator('#lines').isVisible()));
+  assert.equal(await seconds(), '2');
   await page.waitForTimeout(700);
-  assert.equal(await page.locator('#artist').textContent(), 'Starts in 1…');
+  assert.equal(await seconds(), '1');
   await emit(page, 'song', song(0));
-  assert.equal(await page.locator('#artist').textContent(), artist);
+  assert.ok(!(await wait.isVisible()));
   // Paused and resumed so soon that the pause itself is still to be heard.
   await emit(page, 'starting', 2500);
-  assert.equal(await page.locator('#artist').textContent(), artist);
+  assert.ok(!(await wait.isVisible()));
   await emit(page, 'song', song(700, { playing: false }));
-  assert.match(await page.locator('#artist').textContent(), /^Starts in [23]…$/);
+  assert.ok(await wait.isVisible());
+  assert.match(await seconds(), /^[23]$/);
   await page.waitForTimeout(1600);
-  assert.equal(await page.locator('#artist').textContent(), 'Starts in 1…');
+  assert.equal(await seconds(), '1');
   await emit(page, 'song', song(700));
-  assert.equal(await page.locator('#artist').textContent(), artist);
+  assert.ok(!(await wait.isVisible()));
+  // It fits, also in a small window.
+  await emit(page, 'song', song(700, { playing: false }));
+  await emit(page, 'starting', 5000);
+  for (const size of [{ width: 420, height: 120 }, { width: 800, height: 130 }]) {
+    await page.setViewportSize(size);
+    const cut = await page.evaluate(() => {
+      const stage = document.getElementById('stage').getBoundingClientRect();
+      return [...document.querySelectorAll('#waiting p')].filter((p) => {
+        const box = p.getBoundingClientRect();
+        return box.top < stage.top - 1 || box.bottom > stage.bottom + 1 || p.scrollHeight > p.clientHeight + 3;
+      }).map((p) => p.id);
+    });
+    assert.deepEqual(cut, [], JSON.stringify(size));
+  }
   await page.close();
 });
 
