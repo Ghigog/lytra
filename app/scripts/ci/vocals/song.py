@@ -81,12 +81,13 @@ def steady(path, allowed):
 
 def singer(folder):
     """The song three times over, as a score needs a while of singing, and the
-    voice in it as LYTRA_SINGER takes it: 16 kHz, 32-bit floats."""
+    voice in it as LYTRA_SINGER takes it: 16 kHz, 32-bit floats. Twice as loud,
+    as a singer is nearer to the microphone than the speakers are."""
     write(f"{folder}/long-mix.wav", np.tile(read(f"{folder}/mix.wav"), 3))
     voice = np.tile(read(f"{folder}/voice.wav"), 3)
     size = len(voice) * 16000 // RATE
     spectrum = np.fft.rfft(voice)[: size // 2 + 1]
-    (np.fft.irfft(spectrum, size) * size / len(voice)).astype("<f4").tofile(f"{folder}/singer.f32")
+    (2 * np.fft.irfft(spectrum, size) * size / len(voice)).astype("<f4").tofile(f"{folder}/singer.f32")
 
 
 def unpack(folder, log):
