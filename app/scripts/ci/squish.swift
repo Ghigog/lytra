@@ -105,9 +105,13 @@ for n in 0..<12 {
 print("LOAD before \(calm), peak \(peak), over \(Int(Date().timeIntervalSince(began))) s")
 check(!sizes.contains(.zero), "long drags: the window stayed on screen")
 let after = lytraWindow()?.1 ?? .zero
-check(abs(after.width - before.width) < 6 && abs(after.height - before.height) < 6, "long drags: \(before) then \(after)")
+check(abs(after.width - before.width) < 6 && abs(after.height - before.height) < 6
+    && abs(after.minX - before.minX) < 12 && abs(after.minY - before.minY) < 12, "long drags: \(before) then \(after)")
 check(peak.mb < calm.mb + 400, "long drags: memory stayed in bounds")
 look("9-long-drags")
 wait(5); print("LOAD afterwards \(load())")
 click(bead()); drag(bead(), [CGSize(width: -40, height: -40)], step: 0.004); look("10-moved-again")
+let moved = lytraWindow()?.1 ?? .zero
+// A stretched page has its handle in the wrong place, so this fails then.
+check(abs(moved.minX - after.minX + 40) < 12 && abs(moved.minY - after.minY + 40) < 12, "the handle still moves the window")
 exit(failed ? 1 : 0)
