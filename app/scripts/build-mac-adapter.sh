@@ -22,6 +22,24 @@ git init --quiet "$work/source"
 git -C "$work/source" fetch --quiet --depth 1 "$REPO" "$COMMIT"
 git -C "$work/source" checkout --quiet --detach FETCH_HEAD
 
+# Also pass on when the position was right. Chrome repeats old positions, which
+# macOS stamps with the current time, but says here how old they are.
+python3 - "$work/source/src/adapter/now_playing.m" <<'EOF'
+import sys
+path = sys.argv[1]
+source = open(path).read()
+mark = "        setValue(kMRATimestampEpochMicros, ^id {"
+assert source.count(mark) == 1
+open(path, "w").write(source.replace(mark, """        setValue(@"playbackDateEpochMicros", ^id {
+          id date = information[@"kMRMediaRemoteNowPlayingInfoCurrentPlaybackDate"];
+          if (date != nil && [date isKindOfClass:[NSDate class]]) {
+              return @(floor([date timeIntervalSince1970] * 1000 * 1000));
+          }
+          return nil;
+        });
+""" + mark))
+EOF
+
 cmake -S "$work/source" -B "$work/build" \
     -DCMAKE_BUILD_TYPE=Release \
     "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64"

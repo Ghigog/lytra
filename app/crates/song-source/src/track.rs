@@ -50,12 +50,12 @@ impl Tracker {
     /// Windows reports a new title before its timeline. Until that arrives, the
     /// new song counts from the start and its length is unknown.
     pub fn update(&mut self, mut sample: Sample, now_ms: i64) -> NowPlaying {
-        let new_song = self
-            .last
-            .as_ref()
-            .is_none_or(|last| !last.same_song(&sample));
         let same_timeline = self.last.as_ref().is_some_and(|last| {
             last.position_ms == sample.position_ms && last.updated_at_ms == sample.updated_at_ms
+        });
+        // Players may fill in the artist or album of a song that is already playing.
+        let new_song = self.last.as_ref().is_none_or(|last| {
+            !last.same_song(&sample) && !(same_timeline && last.title == sample.title)
         });
         if new_song || !same_timeline {
             self.stale = same_timeline && sample.updated_at_ms.is_some();
@@ -209,6 +209,20 @@ mod tests {
         assert_eq!(back.position_ms, 5_500);
         let forward = tracker.update(sample(150_000, T0 + 2_000), T0 + 2_000);
         assert_eq!(forward.position_ms, 150_000);
+    }
+
+    /// Chrome 159 does this on macOS.
+    #[test]
+    fn details_filled_in_later_keep_the_position() {
+        let mut tracker = Tracker::default();
+        let mut s = sample(64, T0);
+        tracker.update(s.clone(), T0);
+        s.album = "Album".into();
+        let now = tracker.update(s.clone(), T0 + 9_000);
+        assert_eq!((now.position_ms, now.album.as_str()), (9_064, "Album"));
+        s.artist = "Artist - Topic".into();
+        let now = tracker.update(s, T0 + 10_000);
+        assert_eq!((now.position_ms, now.duration_ms), (10_064, 200_000));
     }
 
     #[test]

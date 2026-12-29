@@ -33,26 +33,24 @@ export function setupHandle(handle, edges, invoke) {
     zone.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || resize) return;
       zone.setPointerCapture(event.pointerId);
-      const state = { id: event.pointerId, x: event.screenX, y: event.screenY, next: null, busy: true };
+      const state = { id: event.pointerId, next: false, busy: true };
       resize = state;
       state.chain = Promise.resolve(invoke('resize_begin', { edge: zone.dataset.edge }))
         .finally(() => ((state.busy = false), send(state)));
     });
-    // One resize_by in flight at a time; only the newest pointer position matters.
+    // One step in flight at a time. The app reads the cursor itself, so a step
+    // carries no position and none is lost by skipping some.
     function send(state) {
       if (state.busy || !state.next) return;
-      const delta = state.next;
-      state.next = null;
+      state.next = false;
       state.busy = true;
-      state.chain = Promise.resolve(invoke('resize_by', delta))
+      state.chain = Promise.resolve(invoke('resize_step'))
         .finally(() => ((state.busy = false), send(state)));
     }
-    const move = (event) => {
-      resize.next = { dx: Math.round(event.screenX - resize.x), dy: Math.round(event.screenY - resize.y) };
-      send(resize);
-    };
     zone.addEventListener('pointermove', (event) => {
-      if (resize?.id === event.pointerId) move(event);
+      if (resize?.id !== event.pointerId) return;
+      resize.next = true;
+      send(resize);
     });
     const end = async (event) => {
       if (resize?.id !== event.pointerId) return;

@@ -2,6 +2,8 @@
 
 use tauri::{App, WebviewWindow};
 
+use crate::geometry::Rect;
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
@@ -53,6 +55,24 @@ mod imp {
         }
     }
 
+    /// Around a change of size.
+    pub fn resizing(window: &WebviewWindow, on: bool) {
+        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+            let number = panel.as_panel().windowNumber();
+            if on {
+                mac_space::leave(number);
+            } else {
+                mac_space::come_back(number);
+            }
+        }
+    }
+
+    /// The size at which the system shows the window, if it can be told apart.
+    pub fn shown_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+        let panel = window.app_handle().get_webview_panel(window.label()).ok()?;
+        mac_space::shown_size(panel.as_panel().windowNumber())
+    }
+
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         match window.app_handle().get_webview_panel(window.label()) {
             Ok(panel) => {
@@ -62,6 +82,29 @@ mod imp {
             }
             Err(_) => window.show(),
         }
+    }
+
+    /// Moves and resizes in one step. In two, the web view can lay itself out for
+    /// the first and stay that way. `now` is where the window is.
+    pub fn set_frame(window: &WebviewWindow, now: Rect, next: Rect) -> tauri::Result<()> {
+        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+            let mut frame = panel.as_panel().frame();
+            // Here y counts upwards, to the bottom edge.
+            let top = frame.origin.y + frame.size.height - (next.y - now.y);
+            frame.origin.x += next.x - now.x;
+            frame.origin.y = top - next.height;
+            frame.size.width = next.width;
+            frame.size.height = next.height;
+            panel.as_panel().setFrame_display(frame, true);
+        }
+        Ok(())
+    }
+
+    /// Where the cursor is on the desktop, counted downwards. Only for measuring
+    /// how far it moved.
+    pub fn cursor(_window: &WebviewWindow) -> Option<(f64, f64)> {
+        let cursor = objc2_app_kit::NSEvent::mouseLocation();
+        Some((cursor.x, -cursor.y))
     }
 
     /// Reads both values in the same screen coordinates, so displays with
@@ -80,6 +123,7 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::*;
+    use tauri::{LogicalPosition, LogicalSize};
 
     pub fn prepare(_app: &mut App, _window: &WebviewWindow) -> tauri::Result<()> {
         Ok(())
@@ -89,8 +133,25 @@ mod imp {
 
     pub fn moved(_window: &WebviewWindow) {}
 
+    pub fn resizing(_window: &WebviewWindow, _on: bool) {}
+
+    pub fn shown_size(_window: &WebviewWindow) -> Option<(f64, f64)> {
+        None
+    }
+
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         window.show()
+    }
+
+    pub fn set_frame(window: &WebviewWindow, _now: Rect, next: Rect) -> tauri::Result<()> {
+        window.set_size(LogicalSize::new(next.width, next.height))?;
+        window.set_position(LogicalPosition::new(next.x, next.y))
+    }
+
+    pub fn cursor(window: &WebviewWindow) -> Option<(f64, f64)> {
+        let cursor = window.cursor_position().ok()?;
+        let scale = window.scale_factor().ok()?;
+        Some((cursor.x / scale, cursor.y / scale))
     }
 
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
