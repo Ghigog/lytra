@@ -150,8 +150,9 @@ fn main() {
             overlay::toggle_resizing,
             overlay::next_corner,
             overlay::resize_begin,
-            overlay::resize_by,
+            overlay::resize_step,
             overlay::resize_end,
+            overlay::page_size,
         ]);
     #[cfg(target_os = "macos")]
     let app = app.plugin(tauri_nspanel::init());

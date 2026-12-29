@@ -187,6 +187,7 @@ const resized = new ResizeObserver(() => {
   if (windowSize !== `${innerWidth}x${innerHeight}`) {
     windowSize = `${innerWidth}x${innerHeight}`;
     fitSong();
+    tellSize();
   }
   const next = `${windowSize} ${$('stage').clientWidth}`;
   if (next === size) return;
@@ -207,6 +208,11 @@ document.addEventListener('wheel', (event) => event.preventDefault(), { passive:
 
 let send = async () => {};
 showSinging({ on: false });
+// The app checks that this follows the window.
+function tellSize() {
+  send('page_size', { width: innerWidth, height: innerHeight });
+}
 setupHandle($('handle'), document.querySelectorAll('[data-edge]'), (command, args) => send(command, args));
 render();
 send = await connect(onEvent);
+tellSize();

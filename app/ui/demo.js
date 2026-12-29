@@ -50,6 +50,35 @@ const states = {
 
 const corners = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 
+/** ?melody shows the pitch line, with an invented tune and singer. */
+async function showMelody(from, playing) {
+  const { createMelody } = await import('./melody.js');
+  const tune = [0, 2, 4, 7, 5, 4, 2, 4, 7, 9, 7, 5, 4, 2, 0, -1, 0, 4, 5, 7, 9, 12, 9, 7];
+  const original = [], singer = [];
+  let n = 0, pitch = 60;
+  for (const line of sampleLines) {
+    for (const word of line.words) {
+      const to = 60 + tune[n % tune.length];
+      const off = [0.1, -0.2, 0, 0.15, -1.1, -0.2, 0.1, 0, 0.2, -2.4, -0.3, 0][n % 12];
+      for (let t = word.startMs / 1000; t < word.endMs / 1000 + 0.05; t += 0.032) {
+        pitch += (to - pitch) * 0.35;
+        original.push([t, pitch + 0.08 * Math.sin(t * 34)]);
+        singer.push([t, pitch + off + 0.1 * Math.sin(t * 29 + 1)]);
+      }
+      n++;
+    }
+    original.push([original.at(-1)[0] + 0.01, null]);
+    singer.push([singer.at(-1)[0] + 0.01, null]);
+  }
+  const draw = createMelody(document.getElementById('melody'));
+  const started = performance.now();
+  const frame = () => {
+    draw(from + (playing ? (performance.now() - started) / 1000 : 0), original, singer);
+    if (playing) requestAnimationFrame(frame);
+  };
+  frame();
+}
+
 export function startDemo(params, emit) {
   const state = states[params.get('state')] ?? states.words;
   const meta = { ...sampleSong, ...state.meta };
@@ -69,12 +98,14 @@ export function startDemo(params, emit) {
       playing,
     };
 
+  document.body.classList.toggle('melody', params.has('melody'));
   emit('overlay', { ...overlay });
   emit('song', song());
   emit('lyrics', state.lyrics);
   // ?hint=low&score=72 shows scoring, ?rating=86 the end of a song.
   const score = params.has('score') ? Number(params.get('score')) : null;
   if (params.has('hint')) emit('singing', { on: true, score, hint: params.get('hint') || null });
+  if (params.has('melody')) showMelody(from / 1000, playing);
   if (params.has('rating')) emit('rating', { title: meta.title, score: Number(params.get('rating')), pitch: 91, sung: 94 });
   if (playing && !state.song) setInterval(() => emit('song', song()), 2000);
 

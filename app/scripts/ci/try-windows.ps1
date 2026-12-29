@@ -105,11 +105,11 @@ $r = Rect; "Lytra at $($r.L),$($r.T) to $($r.R),$($r.B)"
 Check 'always on top' (([Win]::GetWindowLong($w, -20) -band 8) -ne 0)
 Shot 'window'
 $image = [Drawing.Bitmap]::FromFile("$Out\window.png")
-# The glass is rounded, so the very corner of the window shows what is behind.
+# The glass is almost clear and whitens what is behind only a little. It is rounded, so the very corner of the window shows what is behind.
 $corner = $image.GetPixel($r.R - 2, $r.B - 2); $glass = $image.GetPixel(($r.L + $r.R) / 2, $r.T + 12)
 $image.Dispose()
 "corner $corner, glass $glass"
-Check 'the window is transparent around the glass' ([Math]::Abs($corner.R - 139) -lt 16 -and $corner.G -lt 16 -and $corner.B -lt 16 -and $glass.G -gt 100)
+Check 'the window is transparent around the glass' ([Math]::Abs($corner.R - 139) -lt 16 -and $corner.G -lt 16 -and $corner.B -lt 16 -and $glass.G -gt 40)
 Hover ([int](($r.L + $r.R) / 2)) ([int](($r.T + $r.B) / 2))
 Check 'the lyrics let clicks through' ([Win]::At(($r.L + $r.R) / 2, ($r.T + $r.B) / 2) -ne $w)
 Hover ($r.L + 14) ($r.T + 14)

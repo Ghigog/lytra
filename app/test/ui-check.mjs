@@ -291,7 +291,7 @@ await check('edges resize only while resizing is on', async () => {
     await drag(x, y, -20, 10);
     const seen = await calls();
     assert.deepEqual(seen[0], ['resize_begin', { edge }]);
-    assert.deepEqual(seen.at(-2), ['resize_by', { dx: -20, dy: 10 }], edge);
+    assert.deepEqual(seen.at(-2), ['resize_step'], edge);
     assert.deepEqual(seen.at(-1), ['resize_end']);
   }
   // The north-west corner is under the handle there, so use it with the handle elsewhere.

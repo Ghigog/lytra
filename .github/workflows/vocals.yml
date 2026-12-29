@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: vocals-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false # the long test is worth finishing
 
 defaults:
   run:

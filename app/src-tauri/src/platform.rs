@@ -2,6 +2,8 @@
 
 use tauri::{App, WebviewWindow};
 
+use crate::geometry::Rect;
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
@@ -64,6 +66,29 @@ mod imp {
         }
     }
 
+    /// Moves and resizes in one step. In two, the web view can lay itself out for
+    /// the first and stay that way. `now` is where the window is.
+    pub fn set_frame(window: &WebviewWindow, now: Rect, next: Rect) -> tauri::Result<()> {
+        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+            let mut frame = panel.as_panel().frame();
+            // Here y counts upwards, to the bottom edge.
+            let top = frame.origin.y + frame.size.height - (next.y - now.y);
+            frame.origin.x += next.x - now.x;
+            frame.origin.y = top - next.height;
+            frame.size.width = next.width;
+            frame.size.height = next.height;
+            panel.as_panel().setFrame_display(frame, true);
+        }
+        Ok(())
+    }
+
+    /// Where the cursor is on the desktop, counted downwards. Only for measuring
+    /// how far it moved.
+    pub fn cursor(_window: &WebviewWindow) -> Option<(f64, f64)> {
+        let cursor = objc2_app_kit::NSEvent::mouseLocation();
+        Some((cursor.x, -cursor.y))
+    }
+
     /// Reads both values in the same screen coordinates, so displays with
     /// different scales cannot disagree. Call on the main thread.
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
@@ -80,6 +105,7 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::*;
+    use tauri::{LogicalPosition, LogicalSize};
 
     pub fn prepare(_app: &mut App, _window: &WebviewWindow) -> tauri::Result<()> {
         Ok(())
@@ -91,6 +117,17 @@ mod imp {
 
     pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         window.show()
+    }
+
+    pub fn set_frame(window: &WebviewWindow, _now: Rect, next: Rect) -> tauri::Result<()> {
+        window.set_size(LogicalSize::new(next.width, next.height))?;
+        window.set_position(LogicalPosition::new(next.x, next.y))
+    }
+
+    pub fn cursor(window: &WebviewWindow) -> Option<(f64, f64)> {
+        let cursor = window.cursor_position().ok()?;
+        let scale = window.scale_factor().ok()?;
+        Some((cursor.x / scale, cursor.y / scale))
     }
 
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
