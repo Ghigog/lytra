@@ -43,6 +43,12 @@ jobs:
       - name: Take the voice out of what another app is playing
         if: success() || failure()
         run: scripts/ci/vocals/live.sh /tmp/vocals /tmp/model/*.mlpackage
+      - name: Let the capture go silent, as macOS sometimes does
+        if: success() || failure()
+        run: |
+          scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 60 "" 25
+          grep -q '"reconnecting"' /tmp/vocals/long.log
+          [ "$(grep -c '"reconnecting"' /tmp/vocals/long.log)" = 1 ]
       - name: Play on for longer than a song
         if: success() || failure()
         run: scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 360

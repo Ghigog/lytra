@@ -144,6 +144,28 @@ func recover(_ why: String, _ live: Live) {
     start(modelTime: min(max(modelTime, live.slowestHop), modelTime * 1.5))
 }
 
+// macOS sometimes gives a capture nothing but zeros after a while, with no error,
+// and keeps the original silenced. Only making it again helps. That cannot be told
+// from an app that plays silence, so wait until all sound so far has been heard:
+// then nothing gets lost if it was a pause. Less and less often while it stays quiet.
+var everHeard = false
+var quietTries = 0
+let quietWaits = [0.0, 10, 30, 60]
+
+func listenAgainIfDeaf(_ live: Live) -> Bool {
+    if live.hasHeardSound { everHeard = true; if live.silentFor < 1 { quietTries = 0 } }
+    let wait = max(live.delay + 0.3, quietWaits[min(quietTries, quietWaits.count - 1)])
+    guard everHeard, live.silentFor > wait, othersPlay() else { return false }
+    quietTries += 1
+    report(["state": "reconnecting", "silentMs": Int(live.silentFor * 1000)])
+    start(modelTime: modelTime)
+    Deaf.rebuilt()
+    // It has been allowed, so the app need not tell the person that nothing arrives.
+    reportedSound = true
+    report(["state": "hearing"])
+    return true
+}
+
 // Ends the program, and with it the silence, if the checks below hang.
 let checked = OSAllocatedUnfairLock(initialState: uptime())
 Thread.detachNewThread {
@@ -161,6 +183,7 @@ timer.setEventHandler {
         start(modelTime: modelTime)
         return
     }
+    if listenAgainIfDeaf(now) { return }
     if now.hasHeardSound, !reportedSound {
         reportedSound = true
         report(["state": "hearing"])
