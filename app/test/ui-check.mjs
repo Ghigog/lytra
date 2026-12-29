@@ -414,6 +414,15 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   await page.waitForTimeout(100);
   const pink = await count(0xff, 0xb3, 0xdc);
   assert.ok(pink > 15, `${pink}`);
+  // Where the song has no words there is no line: here only until now, at 9 seconds.
+  const blue = () => count(0x5f, 0xb8, 0xe6);
+  assert.ok((await blue()) > 30);
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: [[9000, 20000]] });
+  await page.waitForTimeout(100);
+  assert.equal(await blue(), 0);
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
+  await page.waitForTimeout(100);
+  assert.ok((await blue()) > 30);
   // Skipping forgets the rest of the melody.
   await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
   await page.waitForTimeout(100);

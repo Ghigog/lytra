@@ -4,7 +4,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use lytra_core::{NowPlaying, SourceEvent};
+use lytra_core::{parts, LyricsState, NowPlaying, SourceEvent};
 use lytra_score::{Hint, Rating, Scorer};
 use lytra_vocals::{Sound, Vocals};
 use serde::Serialize;
@@ -33,6 +33,9 @@ pub struct View {
     /// The score so far, once there is enough to go by.
     score: Option<u8>,
     hint: Option<Hint>,
+    /// When the song has words, as start and end in milliseconds. The melody is
+    /// only shown then. `None` if that is not known.
+    parts: Option<Vec<(u64, u64)>>,
 }
 
 /// The `rating` event, sent when a song ends.
@@ -198,11 +201,10 @@ pub fn begin(app: &AppHandle) {
     };
     {
         let mut state = app.state::<Singing>().inner().lock();
-        state.scorer = Some(Scorer::default());
-        state.view = View {
-            on: true,
-            ..View::default()
-        };
+        let mut scorer = Scorer::default();
+        scorer.only(state.view.parts.clone());
+        state.scorer = Some(scorer);
+        state.view.on = true;
         let _ = app.emit("singing", &state.view);
     }
     show(app, true, "Getting ready…");
@@ -217,7 +219,10 @@ pub fn end(app: &AppHandle) {
         if state.scorer.take().is_none() {
             return;
         }
-        state.view = View::default();
+        state.view = View {
+            parts: state.view.parts.take(),
+            ..View::default()
+        };
         let _ = app.emit("singing", &state.view);
     }
     if let Some(vocals) = app.try_state::<Vocals>() {
@@ -239,6 +244,22 @@ pub fn follow(app: &AppHandle, event: &SourceEvent) {
     if let Some(result) = state.follow(event) {
         log::line(&format!("singing: {result:?}"));
         let _ = app.emit("rating", result);
+        let _ = app.emit("singing", &state.view);
+    }
+}
+
+/// The lyrics changed, and with them when somebody sings.
+pub fn lyrics(app: &AppHandle, lyrics: &LyricsState) {
+    let parts = parts::singing(lyrics);
+    let mut state = app.state::<Singing>().inner().lock();
+    if state.view.parts == parts {
+        return;
+    }
+    if let Some(scorer) = &mut state.scorer {
+        scorer.only(parts.clone());
+    }
+    state.view.parts = parts;
+    if state.view.on {
         let _ = app.emit("singing", &state.view);
     }
 }

@@ -10,7 +10,9 @@
 //!    [`SEARCH_TOLERANCE_S`].
 //!
 //! 4. When the synced result has no word timing, one more `/api/search` for the
-//!    same recording with word timing. If that fails, the synced result stands.
+//!    same recording with word timing, or with words up to a later moment, as
+//!    some records carry the times of a shorter version. If that fails, the
+//!    synced result stands.
 //!
 //! A network error or unexpected status stops the lookup.
 
@@ -22,6 +24,7 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 use crate::lrc;
 use crate::lyricsfile;
 use crate::names::{self, Candidate};
+use crate::parts;
 use crate::types::{LyricLine, LyricsState};
 
 pub const USER_AGENT: &str = concat!(
@@ -34,6 +37,11 @@ pub const BASE_URL: &str = "https://lrclib.net";
 pub const VIDEO_TOLERANCE_S: f64 = 10.0;
 /// Largest length difference for a search result.
 pub const SEARCH_TOLERANCE_S: f64 = 3.0;
+/// Records of one recording end their words within this of each other.
+const SAME_END_MS: u64 = 20_000;
+/// Records whose first and last lines are nearer than this are one version.
+const SAME_TIMES_MS: u64 = 1500;
+const MAX_VERSIONS: usize = 6;
 const MAX_CANDIDATES: usize = 4;
 const MAX_SEARCHES: usize = 2;
 
@@ -52,6 +60,12 @@ pub trait LyricsLookup: Send + Sync {
     /// Returns `Synced`, `Plain`, `NotFound` or `Failed`. Once `wanted` is
     /// false the result is thrown away, so it may stop early.
     fn lookup(&self, song: &SongQuery, wanted: &dyn Fn() -> bool) -> LyricsState;
+
+    /// All the different timings of the song's words there are, whatever the
+    /// length of the recording, from the nearest length on. Empty if it fails.
+    fn versions(&self, _song: &SongQuery) -> Vec<Vec<LyricLine>> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +151,13 @@ impl Record {
             .and_then(lyricsfile::parse)
             .filter(|lines| has_words(lines))
     }
+
+    /// The timed lines, if there are any.
+    fn lines(&self) -> Option<Vec<LyricLine>> {
+        self.timed_words()
+            .or_else(|| self.synced_lyrics.as_deref().map(lrc::parse))
+            .filter(|lines| lines.iter().any(|line| !line.text.is_empty()))
+    }
 }
 
 fn has_words(lines: &[LyricLine]) -> bool {
@@ -154,11 +175,7 @@ impl Fallback {
     /// Returns synced lines if the record has usable ones; otherwise keeps
     /// what else it offers.
     fn take(&mut self, record: &Record, timings_fit: bool) -> Option<LyricsState> {
-        let lines = record
-            .timed_words()
-            .or_else(|| record.synced_lyrics.as_deref().map(lrc::parse));
-        let lines = lines.filter(|l| l.iter().any(|line| !line.text.is_empty()));
-        if let Some(lines) = lines {
+        if let Some(lines) = record.lines() {
             if timings_fit {
                 return Some(LyricsState::Synced { lines });
             }
@@ -333,22 +350,63 @@ impl<H: HttpClient> LrclibClient<H> {
         Ok(None)
     }
 
-    /// Word timing for the same recording from another record. Needs the
-    /// length, because a live or extended version has the same names.
-    fn find_words(&self, song: &SongQuery) -> Option<Vec<LyricLine>> {
+    /// The records of this song, from the one whose length is nearest.
+    fn records(&self, song: &SongQuery) -> Vec<Record> {
+        let duration = song.duration_ms as f64 / 1000.0;
+        let distance = |record: &Record| (record.duration.unwrap_or(0.0) - duration).abs();
+        let Some(candidate) = names::candidates(&song.title, &song.artist)
+            .into_iter()
+            .find(|c| !c.guess && !c.artist.is_empty() && !c.title.is_empty())
+        else {
+            return Vec::new();
+        };
+        let mut records = self.search(&candidate).unwrap_or_default();
+        records.retain(|r| matches(&candidate, r));
+        records.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        records
+    }
+
+    /// Something better than `lines` among the other records of the same
+    /// recording. Needs the length, because a live or extended version has the
+    /// same names.
+    ///
+    /// Some records have the length of one version and the times of a shorter
+    /// one. Those end early, so records that go on for longer are preferred.
+    /// Of the rest, one with word timing is best.
+    fn improve(&self, song: &SongQuery, lines: Vec<LyricLine>) -> Vec<LyricLine> {
         let duration = song.duration_ms as f64 / 1000.0;
         if duration < 1.0 {
-            return None;
+            return lines;
         }
-        let distance = |record: &Record| (record.duration.unwrap_or(0.0) - duration).abs();
-        let candidate = names::candidates(&song.title, &song.artist)
-            .into_iter()
-            .find(|c| !c.guess && !c.artist.is_empty() && !c.title.is_empty())?;
-        let mut records = self.search(&candidate).ok()?;
-        records.retain(|r| matches(&candidate, r) && distance(r) <= SEARCH_TOLERANCE_S);
-        records.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-        records.iter().find_map(Record::timed_words)
+        let mut found: Vec<Vec<LyricLine>> = self
+            .records(song)
+            .iter()
+            .filter(|r| (r.duration.unwrap_or(0.0) - duration).abs() <= SEARCH_TOLERANCE_S)
+            .filter_map(Record::lines)
+            .filter(|lines| last_line(lines) <= song.duration_ms + SAME_END_MS)
+            .collect();
+        found.insert(0, lines);
+        let latest = found.iter().map(|l| last_line(l)).max().unwrap_or(0);
+        found.retain(|l| last_line(l) + SAME_END_MS >= latest.min(song.duration_ms));
+        let best = found.iter().position(|l| has_words(l)).unwrap_or(0);
+        found.swap_remove(best)
     }
+}
+
+/// When the last words begin.
+fn last_line(lines: &[LyricLine]) -> u64 {
+    let last = lines.iter().rfind(|line| parts::has_text(line));
+    last.map_or(0, |line| line.start_ms)
+}
+
+/// Whether two records have the same times, give or take.
+fn same_times(a: &[LyricLine], b: &[LyricLine]) -> bool {
+    let first = |lines: &[LyricLine]| {
+        let first = lines.iter().find(|line| parts::has_text(line));
+        first.map_or(0, |line| line.start_ms)
+    };
+    first(a).abs_diff(first(b)) < SAME_TIMES_MS
+        && last_line(a).abs_diff(last_line(b)) < SAME_TIMES_MS
 }
 
 impl<H: HttpClient> LyricsLookup for LrclibClient<H> {
@@ -357,13 +415,23 @@ impl<H: HttpClient> LyricsLookup for LrclibClient<H> {
         match self.find(song, wanted, &mut fallback) {
             Ok(Some(LyricsState::Synced { lines })) if !has_words(&lines) && wanted() => {
                 LyricsState::Synced {
-                    lines: self.find_words(song).unwrap_or(lines),
+                    lines: self.improve(song, lines),
                 }
             }
             Ok(Some(found)) => found,
             Ok(None) => fallback.finish().unwrap_or(LyricsState::NotFound),
             Err(message) => fallback.finish().unwrap_or(LyricsState::Failed { message }),
         }
+    }
+
+    fn versions(&self, song: &SongQuery) -> Vec<Vec<LyricLine>> {
+        let mut versions: Vec<Vec<LyricLine>> = Vec::new();
+        for lines in self.records(song).iter().filter_map(Record::lines) {
+            if versions.len() < MAX_VERSIONS && !versions.iter().any(|v| same_times(v, &lines)) {
+                versions.push(lines);
+            }
+        }
+        versions
     }
 }
 
@@ -532,6 +600,34 @@ mod tests {
         assert_eq!(first_word(state).as_deref(), Some("studio"));
         // Without a length there is no telling versions apart.
         assert_eq!(first_word(c.lookup(&song(0), &|| true)), None);
+    }
+
+    /// Seen with "Virtual Insanity": 341 seconds long, with the words of 228.
+    #[test]
+    fn a_record_with_the_times_of_a_shorter_version_is_passed_over() {
+        const SHORT: &str = "[00:01.00]paper boats\n[03:40.00]tin moon";
+        const FULL: &str = "[00:21.00]paper boats\n[05:34.00]tin moon";
+        let c = client(|path, _| match path {
+            "/api/get" => reply(200, record(341.0, Some(SHORT), None)),
+            _ => reply(
+                200,
+                json!([
+                    record(228.0, Some(SHORT), None),
+                    record(341.0, Some(SHORT), None),
+                    record(341.0, Some(FULL), None),
+                    record(480.0, Some("[07:00.00]live"), None),
+                ]),
+            ),
+        });
+        let first = |state| match state {
+            LyricsState::Synced { lines } => lines[0].start_ms,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(first(c.lookup(&song(341_000), &|| true)), 21_000);
+        assert_eq!(first(c.lookup(&song(228_000), &|| true)), 1000);
+        let versions = c.versions(&song(341_000));
+        let starts: Vec<_> = versions.iter().map(|v| v[0].start_ms).collect();
+        assert_eq!(starts, [1000, 21_000, 420_000]);
     }
 
     #[test]

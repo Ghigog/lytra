@@ -117,6 +117,8 @@ fn start_playback(app: &AppHandle) {
     app.manage(Playback {
         song: Mutex::new(SourceEvent::Idle),
         session: Session::new(Arc::new(LrclibClient::new()), move |state| {
+            // Before any guesses at the words' times.
+            singing::lyrics(&lyrics_app, &state);
             let state = lyrics_app.state::<GuessWords>().apply(state);
             let _ = lyrics_app.emit("lyrics", state);
         }),

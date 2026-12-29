@@ -7,7 +7,13 @@ import { createMelody } from './melody.js';
 const $ = (id) => document.getElementById(id);
 const clock = createClock();
 const view = createLyricsView($('lines'));
-const melody = createMelody($('melody'));
+/** When the song has words, as start and end in milliseconds, or null if that is not known. */
+let parts = null;
+const melody = createMelody($('melody'), (ahead) => {
+  if (lyrics.kind === 'loading') return false;
+  const at = clock.position() + ahead * 1000;
+  return !parts || parts.some(([from, to]) => at >= from && at < to);
+});
 
 let song = { kind: 'idle' };
 let lyrics = { kind: 'none' };
@@ -156,7 +162,8 @@ const hints = {
 };
 
 let lastScore = null; // of the song before, until this one has one
-function showSinging({ on, score, hint }) {
+function showSinging({ on, score, hint, parts: sung }) {
+  parts = sung ?? null;
   const node = $('singing');
   node.hidden = !on;
   node.dataset.hint = hint ?? '';

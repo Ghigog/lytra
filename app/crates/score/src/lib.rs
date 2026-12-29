@@ -128,9 +128,18 @@ pub struct Scorer {
     sung: Vec<Sung>,
     /// Of `sung`, how many had their hint.
     hinted: usize,
+    /// When the song has words, in its milliseconds, if that is known.
+    parts: Option<Vec<(u64, u64)>>,
     melody: Melody,
     /// Anything the original sang before this sample is not heard.
     cut: i64,
+}
+
+/// Whether the middle of the note is in one of the parts.
+fn within(parts: Option<&[(u64, u64)]>, note: &Sung) -> bool {
+    let half = ((note.end - note.start) * HOP / 2 * 1000 / RATE) as u64;
+    let at = note.song_ms + half;
+    parts.is_none_or(|parts| parts.iter().any(|&(from, to)| (from..to).contains(&at)))
 }
 
 impl Default for Scorer {
@@ -145,6 +154,7 @@ impl Default for Scorer {
             ahead: VecDeque::new(),
             sung: Vec::new(),
             hinted: 0,
+            parts: None,
             melody: Melody::default(),
             cut: i64::MIN,
         }
@@ -345,6 +355,18 @@ impl Scorer {
         self.melody.cut = Some(cut as f64 / RATE as f64);
     }
 
+    /// Only these parts of the song count, as start and end in milliseconds. The
+    /// vocal remover also takes out speech and instruments that sound like a voice.
+    pub fn only(&mut self, parts: Option<Vec<(u64, u64)>>) {
+        self.parts = parts;
+        let parts = self.parts.as_deref();
+        let counts: Vec<bool> = self.sung.iter().map(|s| within(parts, s)).collect();
+        let hinted = counts[..self.hinted.min(counts.len())].iter();
+        self.hinted = hinted.filter(|c| **c).count();
+        let mut counts = counts.into_iter();
+        self.sung.retain(|_| counts.next().unwrap_or(true));
+    }
+
     /// What to draw that was not returned before.
     pub fn melody(&mut self) -> Melody {
         std::mem::take(&mut self.melody)
@@ -456,7 +478,7 @@ impl Scorer {
             }
             let now = self.now();
             let ago = (now - (note.start * HOP) as i64).max(0) as u64 * 1000 / RATE as u64;
-            self.sung.push(Sung {
+            let sung = Sung {
                 start: note.start,
                 end: note.end,
                 pitch: note.pitch,
@@ -465,7 +487,10 @@ impl Scorer {
                 harmony: false,
                 song_ms: song_ms.saturating_sub(ago),
                 heard: self.singer.frames[start as usize..end as usize].to_vec(),
-            });
+            };
+            if within(self.parts.as_deref(), &sung) {
+                self.sung.push(sung);
+            }
         }
     }
 
@@ -600,6 +625,26 @@ mod tests {
 
         let (rating, hint) = score(&vec![0.0; 30 * RATE]);
         assert_eq!((rating, hint), (None, Hint::Quiet));
+    }
+
+    #[test]
+    fn only_parts_with_words_count() {
+        let mut scorer = Scorer::default();
+        // Wrong in the first half, and right in the second.
+        let mut singer = sing(30, |p| p + 1.3);
+        singer.splice(15 * RATE.., sing(30, |p| p).split_off(15 * RATE));
+        let original = sing(30, |p| p);
+        run(&mut scorer, &original, &singer);
+        let all = scorer.rating().unwrap();
+        assert!((30..80).contains(&all.score), "{all:?}");
+        scorer.only(Some(vec![(15_500, 60_000)]));
+        assert!(scorer.rating().unwrap().score > 95, "{:?}", scorer.rating());
+        assert!(scorer.hinted <= scorer.sung.len());
+
+        let mut scorer = Scorer::default();
+        scorer.only(Some(Vec::new()));
+        assert_eq!(run(&mut scorer, &original, &original), []);
+        assert_eq!(scorer.finish(), None);
     }
 
     #[test]

@@ -22,7 +22,8 @@ const colourOf = (off) => (off <= FULL ? '#7dffb2' : off <= NONE ? '#ffd76a' : '
 /** Moves `pitch` by octaves to be as near to `to` as possible, as any octave counts. */
 export const nearest = (pitch, to) => pitch - 12 * Math.round((pitch - to) / 12);
 
-export function createMelody(canvas) {
+/** `sings(ahead)` tells whether the song has words `ahead` seconds from now. */
+export function createMelody(canvas, sings = () => true) {
   const context = canvas.getContext('2d');
   let original = []; // [seconds, semitones or null, and how far away the voices above and below are]
   let singer = []; // the same, with a colour
@@ -56,7 +57,7 @@ export function createMelody(canvas) {
     let near = null, apart = Infinity, beside = Infinity;
     for (let i = original.length - 1; i >= 0 && original[i][0] > t - 0.3; i--) {
       const [at, to, ...voices] = original[i];
-      if (to === null || at > t + 0.05) continue;
+      if (to === null || at > t + 0.05 || !sings(at - (held ?? performance.now() / 1000 - start))) continue;
       const off = Math.abs(nearest(pitch, to) - to);
       if (off < apart) [near, apart] = [to, off];
       for (const by of voices) beside = Math.min(beside, Math.abs(nearest(pitch, to + by) - to - by));
@@ -112,7 +113,8 @@ export function createMelody(canvas) {
       context.stroke();
     };
 
-    const visible = original.filter(([t]) => t > now - BEHIND - 0.1 && t < now + AHEAD + 0.1);
+    const visible = original.filter(([t]) => t > now - BEHIND - 0.1 && t < now + AHEAD + 0.1)
+      .map((p) => (p[1] === null || sings(p[0] - now) ? p : [p[0], null]));
     for (const which of [2, 3]) {
       const voice = visible.map((p) => [p[0], p[which] === undefined ? null : p[1] + p[which]]);
       line(voice, Math.max(1, thick * 0.35), 'rgb(233 243 253 / .55)');
@@ -174,7 +176,8 @@ export function createMelody(canvas) {
         notes = [];
       }
       original.push(...next.map((p, i) => (p[1] !== null && harmony[i] ? [...p, ...harmony[i]] : p)));
-      if (next.length) fit(next);
+      const time = performance.now() / 1000 - start;
+      if (next.length) fit(next.filter(([t]) => start === null || sings(t - time)));
       for (const [t, pitch] of sung) {
         if (pitch === null) octave = null; // the second voice may go on after a breath
         singer.push(pitch === null ? [t, null, null] : place(t, pitch));
