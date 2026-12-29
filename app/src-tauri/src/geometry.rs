@@ -92,21 +92,23 @@ pub fn resting_place(area: Rect, width: f64, height: f64) -> (f64, f64) {
 }
 
 /// The window after dragging `edge` by `dx`, `dy`. The opposite edge stays put,
-/// also when the smallest size is reached.
-pub fn resized(start: Rect, edge: Edge, dx: f64, dy: f64) -> Rect {
+/// also when the smallest or the `largest` size is reached.
+pub fn resized(start: Rect, edge: Edge, dx: f64, dy: f64, largest: (f64, f64)) -> Rect {
+    let width = |width: f64| width.min(largest.0).max(MIN_WIDTH);
+    let height = |height: f64| height.min(largest.1).max(MIN_HEIGHT);
     let mut rect = start;
     match edge {
-        Edge::E | Edge::Ne | Edge::Se => rect.width = (start.width + dx).max(MIN_WIDTH),
+        Edge::E | Edge::Ne | Edge::Se => rect.width = width(start.width + dx),
         Edge::W | Edge::Nw | Edge::Sw => {
-            rect.width = (start.width - dx).max(MIN_WIDTH);
+            rect.width = width(start.width - dx);
             rect.x = start.x + start.width - rect.width;
         }
         Edge::N | Edge::S => {}
     }
     match edge {
-        Edge::S | Edge::Se | Edge::Sw => rect.height = (start.height + dy).max(MIN_HEIGHT),
+        Edge::S | Edge::Se | Edge::Sw => rect.height = height(start.height + dy),
         Edge::N | Edge::Ne | Edge::Nw => {
-            rect.height = (start.height - dy).max(MIN_HEIGHT);
+            rect.height = height(start.height - dy);
             rect.y = start.y + start.height - rect.height;
         }
         Edge::E | Edge::W => {}
@@ -118,6 +120,7 @@ pub fn resized(start: Rect, edge: Edge, dx: f64, dy: f64) -> Rect {
 mod tests {
     use super::*;
 
+    const SCREEN: (f64, f64) = (1512.0, 982.0);
     const START: Rect = Rect {
         x: 100.0,
         y: 200.0,
@@ -190,22 +193,30 @@ mod tests {
 
     #[test]
     fn resizing_keeps_the_opposite_edge() {
-        let rect = resized(START, Edge::Nw, 50.0, 20.0);
+        let rect = resized(START, Edge::Nw, 50.0, 20.0, SCREEN);
         assert_eq!(
             (rect.x, rect.y, rect.width, rect.height),
             (150.0, 220.0, 750.0, 160.0)
         );
-        let rect = resized(START, Edge::Se, 50.0, 20.0);
+        let rect = resized(START, Edge::Se, 50.0, 20.0, SCREEN);
         assert_eq!(
             (rect.x, rect.y, rect.width, rect.height),
             (100.0, 200.0, 850.0, 200.0)
         );
-        assert_eq!(resized(START, Edge::N, 50.0, 0.0), START);
+        assert_eq!(resized(START, Edge::N, 50.0, 0.0, SCREEN), START);
+    }
+
+    #[test]
+    fn largest_size_is_the_screen() {
+        let rect = resized(START, Edge::Nw, -5000.0, -5000.0, SCREEN);
+        assert_eq!((rect.width, rect.height), SCREEN);
+        assert_eq!(rect.x + rect.width, START.x + START.width);
+        assert_eq!(rect.y + rect.height, START.y + START.height);
     }
 
     #[test]
     fn smallest_size_does_not_push_the_window() {
-        let rect = resized(START, Edge::Nw, 5000.0, 5000.0);
+        let rect = resized(START, Edge::Nw, 5000.0, 5000.0, SCREEN);
         assert_eq!((rect.width, rect.height), (MIN_WIDTH, MIN_HEIGHT));
         assert_eq!(rect.x + rect.width, START.x + START.width);
         assert_eq!(rect.y + rect.height, START.y + START.height);

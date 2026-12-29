@@ -5,10 +5,26 @@ setvbuf(stdout, nil, _IOLBF, 0)
 let lytra = Int(CommandLine.arguments[1])!, folder = CommandLine.arguments[2]
 
 func lytraWindow() -> (Int, CGRect)? {
-    let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String: Any]]
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
     return list.filter { $0[kCGWindowOwnerPID as String] as? Int == lytra }
         .map { ($0[kCGWindowNumber as String] as! Int, CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary)!) }
         .first { $0.1.width > 300 && $0.1.height > 100 }
+}
+var sizes: [CGSize] = []
+var failed = false
+func check(_ ok: Bool, _ what: String) { print(ok ? "ok   \(what)" : "FAIL \(what)"); if !ok { failed = true } }
+/// CPU share and memory of Lytra and the web view processes, as `ps` gives them.
+func load() -> (cpu: Double, mb: Double) {
+    let task = Process(), pipe = Pipe(); task.launchPath = "/bin/ps"; task.arguments = ["-Axo", "pid=,%cpu=,rss=,comm="]
+    task.standardOutput = pipe; try? task.run()
+    let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    var cpu = 0.0, mb = 0.0
+    for line in text.split(separator: "\n") {
+        let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+        guard f.count == 4, Int(f[0]) == lytra || f[3].contains("com.apple.WebKit") else { continue }
+        cpu += Double(f[1]) ?? 0; mb += (Double(f[2]) ?? 0) / 1024
+    }
+    return (cpu, mb)
 }
 func post(_ type: CGEventType, _ p: CGPoint) {
     CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
@@ -23,6 +39,7 @@ func drag(_ from: CGPoint, _ path: [CGSize], step: Double) {
             let t = CGFloat(i) / 12
             post(.leftMouseDragged, CGPoint(x: from.x + last.width + (to.width - last.width) * t, y: from.y + last.height + (to.height - last.height) * t))
             wait(step)
+            if let w = lytraWindow() { sizes.append(w.1.size) } else { sizes.append(.zero) }
         }
         last = to
     }
@@ -30,12 +47,12 @@ func drag(_ from: CGPoint, _ path: [CGSize], step: Double) {
 }
 /// The bead's shape: the bounding box of strongly coloured pixels at the top left.
 func look(_ name: String) {
-    let (_, f) = lytraWindow()!
+    guard let (_, f) = lytraWindow() else { check(false, "\(name): the window is gone"); return }
     let path = "\(folder)/\(name).png"
     let task = Process(); task.launchPath = "/usr/sbin/screencapture"
     task.arguments = ["-x", "-R\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))", path]
     try? task.run(); task.waitUntilExit()
-    print("LOOK \(name) window \(Int(f.width))x\(Int(f.height))")
+    print("LOOK \(name) window \(Int(f.width))x\(Int(f.height)) at \(Int(f.minX)),\(Int(f.minY))")
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let image = NSBitmapImageRep(data: data),
           let jpeg = image.representation(using: .jpeg, properties: [.compressionFactor: 0.45]) else { print("no picture"); return }
     let text = jpeg.base64EncodedString()
@@ -52,12 +69,45 @@ func bottom() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.midX, y
 func beside() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 34, y: f.minY + 5) }
 func below() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 5, y: f.minY + 34) }
 
+let screen = CGDisplayBounds(CGMainDisplayID())
+print("screen \(screen)")
 look("1-start")
 drag(bead(), [CGSize(width: 60, height: -120)], step: 0.01); look("2-moved-by-dot")
 click(bead()); look("3-resizing")
-drag(beside(), [CGSize(width: 0, height: 90), CGSize(width: 0, height: 0)], step: 0.016); look("4-beside-dot-down-and-up")
-drag(beside(), [CGSize(width: 10, height: 90), CGSize(width: -20, height: 10)], step: 0.004); look("5-beside-dot-fast")
-drag(below(), [CGSize(width: 90, height: 0), CGSize(width: 0, height: 0)], step: 0.004); look("6-below-dot")
-drag(bead(), [CGSize(width: 40, height: 60), CGSize(width: 0, height: 0)], step: 0.004); look("7-dot-while-resizing")
-click(bead()); look("8-done")
-drag(bead(), [CGSize(width: -40, height: -40)], step: 0.004); look("9-moved-again")
+let before = lytraWindow()!.1
+/// Drags out and back, so the window must end as it began, and on the way the
+/// size must never leave what the cursor asked for.
+func outAndBack(_ name: String, _ from: CGPoint, _ to: CGSize, step: Double) {
+    let start = lytraWindow()!.1; sizes = []
+    drag(from, [to, .zero], step: step)
+    let end = lytraWindow()?.1 ?? .zero
+    check(abs(end.width - start.width) < 3 && abs(end.height - start.height) < 3 && abs(end.minX - start.minX) < 3 && abs(end.minY - start.minY) < 3,
+          "\(name): ends as it began, \(start) then \(end)")
+    let w = sizes.map(\.width), h = sizes.map(\.height)
+    check(w.min()! >= 419 && h.min()! >= 119 && w.max()! <= max(start.width, start.width + abs(to.width)) + 3 && h.max()! <= max(start.height, start.height + abs(to.height)) + 3,
+          "\(name): went from \(w.min()!)x\(h.min()!) to \(w.max()!)x\(h.max()!)")
+    look(name)
+}
+outAndBack("4-beside-dot", beside(), CGSize(width: 0, height: 90), step: 0.016)
+outAndBack("5-below-dot", below(), CGSize(width: 90, height: 0), step: 0.004)
+outAndBack("6-tiny", beside(), CGSize(width: 0, height: 600), step: 0.004)
+outAndBack("7-huge", beside(), CGSize(width: 0, height: -350), step: 0.004)
+drag(bead(), [CGSize(width: 40, height: 60), .zero], step: 0.004); look("8-dot-while-resizing")
+let calm = load(); sizes = []
+let began = Date()
+var peak = (cpu: 0.0, mb: 0.0)
+for n in 0..<12 {
+    let from = n % 2 == 0 ? beside() : below()
+    let to = n % 2 == 0 ? [CGSize(width: 0, height: 500), CGSize(width: 0, height: -350), .zero] : [CGSize(width: 700, height: 0), CGSize(width: -300, height: 0), .zero]
+    drag(from, to, step: 0.004)
+    let now = load(); peak = (max(peak.cpu, now.cpu), max(peak.mb, now.mb))
+}
+print("LOAD before \(calm), peak \(peak), over \(Int(Date().timeIntervalSince(began))) s")
+check(!sizes.contains(.zero), "long drags: the window stayed on screen")
+let after = lytraWindow()?.1 ?? .zero
+check(abs(after.width - before.width) < 6 && abs(after.height - before.height) < 6, "long drags: \(before) then \(after)")
+check(peak.mb < calm.mb + 400, "long drags: memory stayed in bounds")
+look("9-long-drags")
+wait(5); print("LOAD afterwards \(load())")
+click(bead()); drag(bead(), [CGSize(width: -40, height: -40)], step: 0.004); look("10-moved-again")
+exit(failed ? 1 : 0)

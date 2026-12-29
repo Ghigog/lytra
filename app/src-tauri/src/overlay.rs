@@ -35,9 +35,24 @@ struct Inner {
     lets_clicks_through: Option<bool>,
     moving_until: Option<Instant>,
     last_position: Option<(i32, i32)>,
-    resize: Option<(Edge, Rect)>,
+    resize: Option<Resize>,
     page: Page,
 }
+
+/// A drag on an edge. Measured with the system's cursor position: the page's own
+/// numbers depend on where the window is, which the drag itself changes, so each
+/// step would add to the next and the window could grow without end.
+struct Resize {
+    edge: Edge,
+    start: Rect,
+    cursor: (f64, f64),
+    /// The size of the display.
+    largest: (f64, f64),
+    applied: Option<Instant>,
+}
+
+/// About one change per frame. More only costs work that is never seen.
+const RESIZE_EVERY: Duration = Duration::from_millis(16);
 
 /// The size the page was last laid out for. The system's web view can miss a
 /// change of the window's size and stretch the old picture instead.
@@ -194,6 +209,8 @@ fn check(app: &AppHandle) -> bool {
     }
     if inner.resize.is_none() {
         if let Some(size) = inner.page.check(rect, now) {
+            // The window's own events may need the lock.
+            drop(inner);
             let _ = platform::set_frame(&window, rect, size);
             return true;
         }
@@ -250,25 +267,58 @@ pub fn next_corner(app: AppHandle) {
 
 #[tauri::command]
 pub fn resize_begin(window: WebviewWindow, overlay: State<'_, Overlay>, edge: Edge) {
-    let rect = window_rect(&window);
-    overlay.lock().resize = rect.map(|rect| (edge, rect));
+    let largest = window.current_monitor().ok().flatten().map(|monitor| {
+        let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+        (size.width, size.height)
+    });
+    overlay.lock().resize = match (window_rect(&window), platform::cursor(&window), largest) {
+        (Some(start), Some(cursor), Some(largest)) => Some(Resize {
+            edge,
+            start,
+            cursor,
+            largest,
+            applied: None,
+        }),
+        _ => None,
+    };
 }
 
+/// The cursor moved while dragging an edge.
 #[tauri::command]
-pub fn resize_by(
-    window: WebviewWindow,
-    overlay: State<'_, Overlay>,
-    dx: f64,
-    dy: f64,
-) -> Result<(), String> {
-    let Some((edge, start)) = overlay.lock().resize else {
-        return Ok(());
+pub fn resize_step(window: WebviewWindow, overlay: State<'_, Overlay>) -> Result<(), String> {
+    follow_edge(&window, &overlay, false).map_err(|error| error.to_string())
+}
+
+fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::Result<()> {
+    let next = {
+        let mut inner = overlay.lock();
+        let Some(resize) = inner.resize.as_mut() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if !last
+            && resize
+                .applied
+                .is_some_and(|at| now.duration_since(at) < RESIZE_EVERY)
+        {
+            return Ok(());
+        }
+        resize.applied = Some(now);
+        let Some((x, y)) = platform::cursor(window) else {
+            return Ok(());
+        };
+        resized(
+            resize.start,
+            resize.edge,
+            x - resize.cursor.0,
+            y - resize.cursor.1,
+            resize.largest,
+        )
     };
-    let Some(now) = window_rect(&window) else {
-        return Ok(());
-    };
-    platform::set_frame(&window, now, resized(start, edge, dx, dy))
-        .map_err(|error| error.to_string())
+    match window_rect(window) {
+        Some(now) if now != next => platform::set_frame(window, now, next),
+        _ => Ok(()),
+    }
 }
 
 /// The page tells what size it is laid out for, whenever that changes.
@@ -278,7 +328,8 @@ pub fn page_size(overlay: State<'_, Overlay>, width: f64, height: f64) {
 }
 
 #[tauri::command]
-pub fn resize_end(overlay: State<'_, Overlay>) {
+pub fn resize_end(window: WebviewWindow, overlay: State<'_, Overlay>) {
+    let _ = follow_edge(&window, &overlay, true);
     overlay.lock().resize = None;
 }
 

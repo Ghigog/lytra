@@ -82,6 +82,13 @@ mod imp {
         Ok(())
     }
 
+    /// Where the cursor is on the desktop, counted downwards. Only for measuring
+    /// how far it moved.
+    pub fn cursor(_window: &WebviewWindow) -> Option<(f64, f64)> {
+        let cursor = objc2_app_kit::NSEvent::mouseLocation();
+        Some((cursor.x, -cursor.y))
+    }
+
     /// Reads both values in the same screen coordinates, so displays with
     /// different scales cannot disagree. Call on the main thread.
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
@@ -115,6 +122,12 @@ mod imp {
     pub fn set_frame(window: &WebviewWindow, _now: Rect, next: Rect) -> tauri::Result<()> {
         window.set_size(LogicalSize::new(next.width, next.height))?;
         window.set_position(LogicalPosition::new(next.x, next.y))
+    }
+
+    pub fn cursor(window: &WebviewWindow) -> Option<(f64, f64)> {
+        let cursor = window.cursor_position().ok()?;
+        let scale = window.scale_factor().ok()?;
+        Some((cursor.x / scale, cursor.y / scale))
     }
 
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
