@@ -49,10 +49,15 @@ func bead() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 13
 func top() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.midX, y: f.minY + 5) }
 func bottom() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.midX, y: f.maxY - 5) }
 
+func beside() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 34, y: f.minY + 5) }
+func below() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 5, y: f.minY + 34) }
+
 look("1-start")
-click(bead()); look("2-resizing")
-drag(top(), [CGSize(width: 0, height: 90), CGSize(width: 0, height: 0)], step: 0.016); look("3-top-down-and-up")
-drag(bottom(), [CGSize(width: 0, height: -90), CGSize(width: 0, height: 0)], step: 0.004); look("4-bottom-fast")
-drag(bottom(), [CGSize(width: 0, height: 60)], step: 0.004); look("5-taller")
-click(bead()); look("6-done")
-drag(bead(), [CGSize(width: 40, height: -80)], step: 0.01); look("7-moved")
+drag(bead(), [CGSize(width: 60, height: -120)], step: 0.01); look("2-moved-by-dot")
+click(bead()); look("3-resizing")
+drag(beside(), [CGSize(width: 0, height: 90), CGSize(width: 0, height: 0)], step: 0.016); look("4-beside-dot-down-and-up")
+drag(beside(), [CGSize(width: 10, height: 90), CGSize(width: -20, height: 10)], step: 0.004); look("5-beside-dot-fast")
+drag(below(), [CGSize(width: 90, height: 0), CGSize(width: 0, height: 0)], step: 0.004); look("6-below-dot")
+drag(bead(), [CGSize(width: 40, height: 60), CGSize(width: 0, height: 0)], step: 0.004); look("7-dot-while-resizing")
+click(bead()); look("8-done")
+drag(bead(), [CGSize(width: -40, height: -40)], step: 0.004); look("9-moved-again")

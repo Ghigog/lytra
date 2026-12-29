@@ -80,6 +80,12 @@ jobs:
         with: { path: /tmp/out/Lytra-mac.dmg, archive: false }
       - name: Try the built app
         run: scripts/ci/try-mac.sh /tmp/try
+      - name: Drag on and near the handle
+        if: success() || failure()
+        run: |
+          swiftc -O scripts/ci/squish.swift -o /tmp/squish
+          target/release/bundle/macos/Lytra.app/Contents/MacOS/lytra --sample > /tmp/try/squish.log 2>&1 & sleep 5
+          /tmp/squish $! /tmp/try; kill $!; cat /tmp/try/squish.log
       - name: Try removing vocals in the built app
         if: success() || failure()
         run: scripts/ci/try-vocals.sh /tmp/try

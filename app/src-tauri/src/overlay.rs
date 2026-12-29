@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewWindow};
 
 use crate::geometry::{resized, resting_place, takes_clicks, Corner, Edge, Rect};
 use crate::platform;
@@ -36,6 +36,51 @@ struct Inner {
     moving_until: Option<Instant>,
     last_position: Option<(i32, i32)>,
     resize: Option<(Edge, Rect)>,
+    page: Page,
+}
+
+/// The size the page was last laid out for. The system's web view can miss a
+/// change of the window's size and stretch the old picture instead.
+#[derive(Default)]
+struct Page {
+    size: Option<(f64, f64)>,
+    wrong_since: Option<Instant>,
+    /// The right size, while the window is a little larger to get noticed.
+    nudged: Option<Rect>,
+    tries: u32,
+}
+
+const PAGE_GRACE: Duration = Duration::from_millis(250);
+const PAGE_TRIES: u32 = 5;
+
+impl Page {
+    /// Returns the size to give the window, if the page has to be woken up.
+    fn check(&mut self, window: Rect, now: Instant) -> Option<Rect> {
+        if let Some(right) = self.nudged.take() {
+            self.wrong_since = None;
+            return Some(right);
+        }
+        let (width, height) = self.size?;
+        if (width - window.width).abs() < 1.5 && (height - window.height).abs() < 1.5 {
+            self.wrong_since = None;
+            self.tries = 0;
+            return None;
+        }
+        let since = *self.wrong_since.get_or_insert(now);
+        if now.duration_since(since) < PAGE_GRACE || self.tries >= PAGE_TRIES {
+            return None;
+        }
+        self.tries += 1;
+        eprintln!(
+            "lytra: the page is {width}x{height} in a window of {}x{}, correcting",
+            window.width, window.height
+        );
+        self.nudged = Some(window);
+        Some(Rect {
+            height: window.height + 2.0,
+            ..window
+        })
+    }
 }
 
 #[derive(Default)]
@@ -147,6 +192,12 @@ fn check(app: &AppHandle) -> bool {
             platform::moved(&window);
         }
     }
+    if inner.resize.is_none() {
+        if let Some(size) = inner.page.check(rect, now) {
+            let _ = platform::set_frame(&window, rect, size);
+            return true;
+        }
+    }
     let busy = inner.moving_until.is_some() || inner.resize.is_some();
     let clickable = busy
         || takes_clicks(
@@ -213,17 +264,55 @@ pub fn resize_by(
     let Some((edge, start)) = overlay.lock().resize else {
         return Ok(());
     };
-    let rect = resized(start, edge, dx, dy);
-    window
-        .set_size(LogicalSize::new(rect.width, rect.height))
-        .and_then(|()| {
-            // Always set: on Mac, changing the size alone moves the top edge.
-            window.set_position(LogicalPosition::new(rect.x, rect.y))
-        })
+    let Some(now) = window_rect(&window) else {
+        return Ok(());
+    };
+    platform::set_frame(&window, now, resized(start, edge, dx, dy))
         .map_err(|error| error.to_string())
+}
+
+/// The page tells what size it is laid out for, whenever that changes.
+#[tauri::command]
+pub fn page_size(overlay: State<'_, Overlay>, width: f64, height: f64) {
+    overlay.lock().page.size = Some((width, height));
 }
 
 #[tauri::command]
 pub fn resize_end(overlay: State<'_, Overlay>) {
     overlay.lock().resize = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_of_the_wrong_size_is_woken_up() {
+        let window = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 800.0,
+            height: 180.0,
+        };
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut page = Page::default();
+        assert_eq!(page.check(window, at(0)), None);
+        page.size = Some((800.0, 180.0));
+        assert_eq!(page.check(window, at(0)), None);
+        // A page that is only a little late is left alone.
+        page.size = Some((800.0, 120.0));
+        assert_eq!(page.check(window, at(100)), None);
+        let taller = page.check(window, at(400)).expect("a nudge");
+        assert_eq!((taller.width, taller.height), (800.0, 182.0));
+        assert_eq!(page.check(taller, at(430)), Some(window));
+        // It does not go on forever if nothing helps.
+        let nudges = (1..100)
+            .filter(|n| page.check(window, at(500 + n * 300)).is_some())
+            .count();
+        assert!(nudges <= 2 * PAGE_TRIES as usize, "{nudges}");
+        page.size = Some((800.0, 180.0));
+        assert_eq!(page.check(window, at(90_000)), None);
+        assert_eq!(page.tries, 0);
+    }
 }
