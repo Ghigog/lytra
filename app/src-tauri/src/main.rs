@@ -172,6 +172,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             overlay::start_drag,
+            overlay::move_begin,
             overlay::toggle_resizing,
             overlay::next_corner,
             overlay::resize_begin,

@@ -321,10 +321,10 @@ body.rated #stage > #rating { display: flex; }
   cursor: move;
   touch-action: none;
 }
-body[data-corner="topLeft"] #handle { top: 0; left: 0; }
-body[data-corner="topRight"] #handle { top: 0; right: 0; }
-body[data-corner="bottomRight"] #handle { bottom: 0; right: 0; }
-body[data-corner="bottomLeft"] #handle { bottom: 0; left: 0; }
+body[data-corner="topLeft"] #handle { top: 0; left: 0; --away: 1.5px 1.5px; }
+body[data-corner="topRight"] #handle { top: 0; right: 0; --away: -1.5px 1.5px; }
+body[data-corner="bottomRight"] #handle { bottom: 0; right: 0; --away: -1.5px -1.5px; }
+body[data-corner="bottomLeft"] #handle { bottom: 0; left: 0; --away: 1.5px -1.5px; }
 /* sit a little inward so the bead rests on the rounded glass */
 body[data-corner^="top"] #handle span { translate: 0 1px; }
 body[data-corner^="bottom"] #handle span { translate: 0 -2px; }
@@ -340,7 +340,8 @@ body[data-corner="bottomRight"] #handle span { translate: -1px -2px; }
   background:
     radial-gradient(70% 42% at 50% 16%, rgb(255 255 255 / .85) 20%, rgb(255 255 255 / 0) 100%),
     radial-gradient(circle at 50% 95%, #7fe6f7, #2f8fdc 48%, #2050ae);
-  box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 1px 4px 1px rgb(6 30 70 / .5);
+  /* All of it stays within the 28 px of the handle: the window ends there and would cut it off. */
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 0 0 1.5px rgb(6 30 70 / .35), var(--away) 2px rgb(6 30 70 / .45);
   transition: transform .15s;
 }
 /* the logo, as if engraved in white */
@@ -352,13 +353,13 @@ body[data-corner="bottomRight"] #handle span { translate: -1px -2px; }
   -webkit-mask: url(logo.png) center / 82% no-repeat;
   mask: url(logo.png) center / 82% no-repeat;
 }
-#handle:hover span { transform: scale(1.1); }
+#handle:hover span { transform: scale(1.04); }
 
 body.resizing #handle span {
   background:
     radial-gradient(60% 40% at 50% 20%, #fff 30%, rgb(255 255 255 / 0) 100%),
     radial-gradient(circle at 50% 95%, #f3b6ff, #8f52ea 48%, #4a1fb0);
-  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #7440e0, 0 1px 5px 3px rgb(6 30 70 / .4);
+  box-shadow: 0 0 0 1px #fff, 0 0 0 2px #7440e0, var(--away) 2px 1px rgb(6 30 70 / .4);
 }
 
 /* ---- resizing ---- */

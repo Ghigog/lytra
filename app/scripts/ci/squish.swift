@@ -62,6 +62,31 @@ func look(_ name: String) {
         print("PIC \(name) \(text[at..<next])"); at = next
     }
 }
+/// Drags the dot again and again, and looks where the window is while the button
+/// is still down: it can wait for the release, and only from the second time on.
+func dotFollows(_ name: String, _ rounds: Int) {
+    for round in 1...rounds {
+        let start = lytraWindow()!.1, from = bead()
+        post(.mouseMoved, from); wait(0.5); post(.leftMouseDown, from); wait(0.1)
+        var last = CGSize.zero, off: CGFloat = 0, places = Set<Int>()
+        for to in [CGSize(width: 120, height: -90), CGSize(width: -80, height: 40), CGSize(width: 10, height: 10)] {
+            for i in 1...40 {
+                let t = CGFloat(i) / 40
+                post(.leftMouseDragged, CGPoint(x: from.x + last.width + (to.width - last.width) * t, y: from.y + last.height + (to.height - last.height) * t))
+                wait(0.012)
+                places.insert(Int(lytraWindow()?.1.minX ?? 0))
+            }
+            last = to; wait(0.3)
+            let now = lytraWindow()?.1 ?? .zero
+            off = max(off, abs(now.minX - start.minX - to.width), abs(now.minY - start.minY - to.height))
+        }
+        post(.leftMouseUp, CGPoint(x: from.x + last.width, y: from.y + last.height)); wait(1)
+        let end = lytraWindow()?.1 ?? .zero
+        check(off < 12, "\(name) \(round): the window follows while the button is down, off by \(off) at most, seen at \(places.count) places")
+        check(places.count > 30, "\(name) \(round): it moves smoothly")
+        check(abs(end.minX - start.minX - 10) < 12 && abs(end.minY - start.minY - 10) < 12 && end.size == start.size, "\(name) \(round): ends where the cursor is")
+    }
+}
 func bead() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.minX + 13, y: f.minY + 13) }
 func top() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.midX, y: f.minY + 5) }
 func bottom() -> CGPoint { let f = lytraWindow()!.1; return CGPoint(x: f.midX, y: f.maxY - 5) }
@@ -74,6 +99,8 @@ print("screen \(screen)")
 for _ in 0..<60 where lytraWindow() == nil { wait(1) }
 wait(3)
 look("1-start")
+dotFollows("dot", 4)
+if CommandLine.arguments.last == "dot" { click(bead()); dotFollows("dot while resizing", 2); exit(failed ? 1 : 0) }
 drag(bead(), [CGSize(width: 60, height: -120)], step: 0.01); look("2-moved-by-dot")
 click(bead()); look("3-resizing")
 let before = lytraWindow()!.1

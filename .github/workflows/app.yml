@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: app-${{ github.ref }}
@@ -80,6 +81,20 @@ jobs:
         with: { path: /tmp/out/Lytra-mac.dmg, archive: false }
       - name: Try the built app
         run: scripts/ci/try-mac.sh /tmp/try
+      - name: Compare ways to move the window (temporary)
+        if: success() || failure()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          swiftc -O scripts/ci/squish.swift -o /tmp/squish; mkdir -p /tmp/old /tmp/cmp
+          try() { echo "== $1"; shift; "$@" --sample > /dev/null 2>&1 & sleep 5; pid=$!; /tmp/squish $pid /tmp/cmp dot | grep -v '^PIC' || true; kill $pid; sleep 2; }
+          if gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18111928411/zip > /tmp/old/a; then
+            hdiutil attach -nobrowse -mountpoint /tmp/old/m /tmp/old/a || { unzip -o -q /tmp/old/a -d /tmp/old/z; hdiutil attach -nobrowse -mountpoint /tmp/old/m /tmp/old/z/*.dmg; }
+            cp -R /tmp/old/m/Lytra.app /tmp/old/
+            try "the build Nico has" /tmp/old/Lytra.app/Contents/MacOS/lytra
+          fi
+          new=target/release/bundle/macos/Lytra.app/Contents/MacOS/lytra
+          try "own drag, stays in its space" $new
+          try "own drag, leaves its space" env LYTRA_MOVE_LEAVES=1 $new
       - name: Drag on and near the handle
         if: success() || failure()
         run: |

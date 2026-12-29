@@ -39,11 +39,13 @@ struct Inner {
     page: Page,
 }
 
-/// A drag on an edge. Measured with the system's cursor position: the page's own
-/// numbers depend on where the window is, which the drag itself changes, so each
-/// step would add to the next and the window could grow without end.
+/// A drag on an edge, or on the handle where Lytra moves its window itself.
+/// Measured with the system's cursor position: the page's own numbers depend on
+/// where the window is, which the drag itself changes, so each step would add to
+/// the next and the window could grow without end.
 struct Resize {
-    edge: Edge,
+    /// `None` moves the window.
+    edge: Option<Edge>,
     start: Rect,
     cursor: (f64, f64),
     /// The size of the display.
@@ -53,6 +55,8 @@ struct Resize {
 
 /// About one change per frame. More only costs work that is never seen.
 const RESIZE_EVERY: Duration = Duration::from_millis(16);
+/// A move costs little, and a missing step is easy to see on a fast display.
+const MOVE_EVERY: Duration = Duration::from_millis(7);
 
 /// The size the page was last laid out for. The system's web view can miss a
 /// change of the window's size and stretch the old picture instead.
@@ -213,6 +217,10 @@ fn check(app: &AppHandle) -> bool {
         // A step soon after another is skipped, so the last one may be missing.
         drop(inner);
         let _ = follow_edge(&window, &overlay, false);
+        if !platform::button_down() {
+            // The page may have missed it, and the window would stick to the cursor.
+            end(&window, &overlay);
+        }
         inner = overlay.lock();
     } else {
         if let Some(size) = inner.page.check(rect, shown, now) {
@@ -259,6 +267,15 @@ fn window_rect(window: &WebviewWindow) -> Option<Rect> {
     })
 }
 
+/// For the Mac, where the system's own drag can hold the window back until the
+/// button is released: it does not expect a window in a space of its own. The
+/// page goes on with `resize_step` and `resize_end`.
+#[tauri::command]
+pub fn move_begin(window: WebviewWindow, overlay: State<'_, Overlay>) {
+    begin(&window, &overlay, None);
+}
+
+/// Everywhere else, the system moves the window.
 #[tauri::command]
 pub fn start_drag(window: WebviewWindow, overlay: State<'_, Overlay>) -> Result<(), String> {
     {
@@ -281,12 +298,18 @@ pub fn next_corner(app: AppHandle) {
 
 #[tauri::command]
 pub fn resize_begin(window: WebviewWindow, overlay: State<'_, Overlay>, edge: Edge) {
+    begin(&window, &overlay, Some(edge));
+}
+
+fn begin(window: &WebviewWindow, overlay: &Overlay, edge: Option<Edge>) {
     let largest = window.current_monitor().ok().flatten().map(|monitor| {
         let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
         (size.width, size.height)
     });
-    platform::resizing(&window, true);
-    overlay.lock().resize = match (window_rect(&window), platform::cursor(&window), largest) {
+    if edge.is_some() || std::env::var_os("LYTRA_MOVE_LEAVES").is_some() {
+        platform::resizing(window, true);
+    }
+    overlay.lock().resize = match (window_rect(window), platform::cursor(window), largest) {
         (Some(start), Some(cursor), Some(largest)) => Some(Resize {
             edge,
             start,
@@ -311,10 +334,15 @@ fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::
             return Ok(());
         };
         let now = Instant::now();
+        let every = if resize.edge.is_some() {
+            RESIZE_EVERY
+        } else {
+            MOVE_EVERY
+        };
         if !last
             && resize
                 .applied
-                .is_some_and(|at| now.duration_since(at) < RESIZE_EVERY)
+                .is_some_and(|at| now.duration_since(at) < every)
         {
             return Ok(());
         }
@@ -322,13 +350,15 @@ fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::
         let Some((x, y)) = platform::cursor(window) else {
             return Ok(());
         };
-        resized(
-            resize.start,
-            resize.edge,
-            x - resize.cursor.0,
-            y - resize.cursor.1,
-            resize.largest,
-        )
+        let (dx, dy) = (x - resize.cursor.0, y - resize.cursor.1);
+        match resize.edge {
+            Some(edge) => resized(resize.start, edge, dx, dy, resize.largest),
+            None => Rect {
+                x: resize.start.x + dx,
+                y: resize.start.y + dy,
+                ..resize.start
+            },
+        }
     };
     match window_rect(window) {
         Some(now) if now != next => platform::set_frame(window, now, next),
@@ -344,9 +374,13 @@ pub fn page_size(overlay: State<'_, Overlay>, width: f64, height: f64) {
 
 #[tauri::command]
 pub fn resize_end(window: WebviewWindow, overlay: State<'_, Overlay>) {
-    let _ = follow_edge(&window, &overlay, true);
+    end(&window, &overlay);
+}
+
+fn end(window: &WebviewWindow, overlay: &Overlay) {
+    let _ = follow_edge(window, overlay, true);
     overlay.lock().resize = None;
-    platform::resizing(&window, false);
+    platform::resizing(window, false);
 }
 
 #[cfg(test)]

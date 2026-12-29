@@ -254,6 +254,18 @@ await check('handle gestures call the right commands', async () => {
   await page.mouse.move(30, 20, { steps: 4 });
   await page.mouse.up();
   assert.deepEqual(await calls(), ['start_drag']);
+  // On the Mac, Lytra moves the window itself.
+  await page.evaluate(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
+  for (let round = 0; round < 3; round++) {
+    await page.mouse.move(14, 14);
+    await page.mouse.down();
+    await page.mouse.move(60, 40, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(50);
+    const seen = await calls();
+    assert.deepEqual([seen[0], seen.at(-2), seen.at(-1)], ['move_begin', 'resize_step', 'resize_end']);
+    assert.equal(seen.filter((c) => c !== 'resize_step').length, 2);
+  }
   await page.mouse.click(14, 14, { button: 'right' });
   assert.deepEqual(await calls(), ['next_corner']);
 
