@@ -4,6 +4,7 @@
 //! is heard after vocal removal. The voice that was removed is the melody to
 //! follow. It arrives a little before the moment it would have been heard.
 
+mod harmony;
 mod melody;
 mod notes;
 pub mod pitch;
@@ -16,6 +17,7 @@ use sonora::config::EchoCanceller;
 use sonora::{AudioProcessing, Config, StreamConfig};
 use sonora_aec3::config::EchoCanceller3Config;
 
+use harmony::{Intervals, Key};
 use melody::Line;
 pub use melody::{Melody, Point};
 use notes::Note;
@@ -79,6 +81,10 @@ struct Original {
     /// How loud recent singing was.
     loudness: VecDeque<f32>,
     line: Line,
+    /// Start, pitch and length of the song's notes, for finding its key.
+    notes: Vec<(usize, f32, usize)>,
+    key: Option<Key>,
+    intervals: Intervals,
 }
 
 /// The person at the microphone.
@@ -140,6 +146,9 @@ impl Original {
             first: 0,
             loudness: VecDeque::new(),
             line: Line::new(4),
+            notes: Vec::new(),
+            key: None,
+            intervals: Intervals::default(),
         }
     }
 
@@ -179,7 +188,7 @@ impl Original {
         self.first += end;
 
         let faint = self.loud() - FAINT_DB;
-        notes::split(&part)
+        let notes: Vec<Note> = notes::split(&part)
             .into_iter()
             .filter(|n| n.end - n.start >= SHORTEST && n.loudness_db > faint)
             .map(|n| Note {
@@ -187,7 +196,18 @@ impl Original {
                 end: n.end + first,
                 ..n
             })
-            .collect()
+            .collect();
+        if !notes.is_empty() {
+            let new = notes.iter().map(|n| (n.start, n.pitch, n.end - n.start));
+            self.notes.extend(new);
+            self.find_key();
+        }
+        notes
+    }
+
+    fn find_key(&mut self) {
+        let notes: Vec<_> = self.notes.iter().map(|n| (n.1, n.2)).collect();
+        self.key = Key::of(&notes);
     }
 
     /// How loud the loud parts are.
@@ -286,6 +306,7 @@ impl Scorer {
             .take(coming)
             .for_each(|v| *v = 0.0);
         self.melody.original.clear();
+        self.melody.harmony.clear();
         self.melody.cut = Some(cut as f64 / RATE as f64);
     }
 
@@ -316,11 +337,13 @@ impl Scorer {
                 .filter(|n| start + (n.start * HOP) as i64 >= cut),
         );
         let heard = |p: &Point| f64::from(p.0) * RATE as f64 >= cut as f64;
-        self.melody.original.extend(
-            shown
-                .into_iter()
-                .map(|p| Point(p.0, p.1.filter(|_| heard(&p)))),
-        );
+        let Original { key, intervals, .. } = &mut self.original;
+        for p in shown {
+            let p = Point(p.0, p.1.filter(|_| heard(&p)));
+            self.melody.original.push(p);
+            let voices = intervals.follow(key.as_ref(), p.1);
+            self.melody.harmony.push(voices);
+        }
 
         self.played_sound.extend(played);
         while self.played_sound.len() > 30 * RATE {
@@ -388,12 +411,15 @@ impl Scorer {
             if start < 0 {
                 continue; // the microphone was off
             }
-            let now = self.singer.track.range.map_or(0, |r| r.1) - self.original.track.start();
+            let now = self.now();
             let ago = (now - (note.start * HOP) as i64).max(0) as u64 * 1000 / RATE as u64;
             self.sung.push(Sung {
                 start: note.start,
                 end: note.end,
                 pitch: note.pitch,
+                shift: 0.0,
+                first: false,
+                harmony: false,
                 song_ms: song_ms.saturating_sub(ago),
                 heard: self.singer.frames[start as usize..end as usize].to_vec(),
             });
@@ -411,7 +437,7 @@ impl Scorer {
         if !pause && last.end.saturating_sub(first.start) < 500 {
             return None;
         }
-        let hint = rating::hint(&self.sung, self.hinted);
+        let hint = rating::hint(&mut self.sung, self.hinted, self.original.key.as_ref());
         self.hinted = self.sung.len();
         hint
     }
@@ -434,12 +460,21 @@ impl Scorer {
         self.sung.clear();
         self.hinted = 0;
         self.skip();
+        // The next song has another key, and some of its notes are known already.
+        let first = self.now() / HOP as i64;
+        self.original.notes.retain(|n| n.0 as i64 >= first);
+        self.original.find_key();
         rating
+    }
+
+    /// What is heard now, in samples of the original's track.
+    fn now(&self) -> i64 {
+        self.singer.track.range.map_or(0, |r| r.1) - self.original.track.start()
     }
 
     /// Forgets notes from before now that are not collected yet.
     fn skip(&mut self) {
-        let now = self.singer.track.range.map_or(0, |r| r.1) - self.original.track.start();
+        let now = self.now();
         while self
             .ahead
             .front()
@@ -519,6 +554,34 @@ mod tests {
 
         let (rating, hint) = score(&vec![0.0; 30 * RATE]);
         assert_eq!((rating, hint), (None, Hint::Quiet));
+    }
+
+    #[test]
+    fn rewards_harmonies() {
+        // The tune is in A minor. A third above: C E F G E A F C.
+        let above = |p: f32| match p as i32 {
+            57 => 60.0,
+            60 => 64.0,
+            62 => 65.0,
+            64 => 67.0,
+            _ => 69.0,
+        };
+        let (rating, hint) = score(&sing(30, above));
+        let rating = rating.unwrap();
+        assert!(rating.score > 60 && rating.harmony >= 6, "{rating:?}");
+        assert!(
+            matches!(hint, Hint::Harmony | Hint::MoreHarmony),
+            "{hint:?}"
+        );
+        // Off by the same amount all the time is not a harmony.
+        let (rating, _) = score(&sing(30, |p| p + 2.4));
+        assert_eq!(rating.unwrap().harmony, 0);
+
+        let mut scorer = Scorer::default();
+        run(&mut scorer, &sing(30, |p| p), &sing(30, |p| p));
+        let melody = scorer.melody();
+        assert_eq!(melody.original.len(), melody.harmony.len());
+        assert!(melody.harmony.contains(&Some((3.0, -4.0))), "A to C and F");
     }
 
     #[test]

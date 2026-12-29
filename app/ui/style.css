@@ -124,7 +124,7 @@ html, body {
 #melody {
   display: none;
   width: 100%;
-  height: calc(var(--title) * 1.22); /* one row of the title */
+  height: calc(var(--title) * 2.6); /* two rows of the title, so that harmonies stand apart */
   margin-top: 5px;
 }
 body.melody #melody { display: block; }
@@ -154,6 +154,7 @@ body.melody #title { -webkit-line-clamp: 2; }
   background: linear-gradient(rgb(255 255 255 / .55), rgb(255 255 255 / .05) 50%, transparent), var(--bead);
   box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 1px 3px 1px rgb(6 30 70 / .4);
 }
+#singing:is([data-hint="harmony"], [data-hint="moreHarmony"]) { --bead: #c2408c; }
 #singing[data-hint="spotOn"], #singing[data-hint="nice"] { --bead: #0b7f6b; }
 #singing:is([data-hint="low"], [data-hint="high"], [data-hint="offTune"]) { --bead: #7440e0; }
 

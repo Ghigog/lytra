@@ -150,6 +150,8 @@ const hints = {
   low: 'A bit low ↓',
   high: 'A bit high ↑',
   offTune: 'Off the tune',
+  harmony: '+3% harmony',
+  moreHarmony: 'In harmony',
   quiet: '',
 };
 
@@ -176,10 +178,10 @@ const verdicts = [[90, 'Superstar!'], [75, 'Great singing'], [55, 'Nice one'], [
 let ratingTimer = null;
 
 /** Covers the start of the next song for a moment. */
-function showRating({ title, score, pitch, sung }) {
+function showRating({ title, score, pitch, sung, harmony }) {
   setText($('rating-score'), `${score}%`);
   setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
-  setText($('rating-detail'), `${title}: ${pitch}% in tune × ${sung}% sung`);
+  setText($('rating-detail'), `${title}: ${pitch}% in tune × ${sung}% sung${harmony ? ` + ${harmony}% harmony` : ''}`);
   document.body.classList.add('rated');
   clearTimeout(ratingTimer);
   ratingTimer = setTimeout(() => document.body.classList.remove('rated'), 8000);

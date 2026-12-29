@@ -17,6 +17,9 @@ pub struct Melody {
     /// Forget what the original sings before this: it was skipped.
     pub cut: Option<f64>,
     pub original: Vec<Point>,
+    /// For each point of the original, how many semitones away the voices above
+    /// and below are, once the song's key is known.
+    pub harmony: Vec<Option<(f32, f32)>>,
     pub singer: Vec<Point>,
 }
 

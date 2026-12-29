@@ -100,6 +100,9 @@ the microphone. Start the app with `--score` to turn it on at once.
 - The microphone's sound is made louder, and the echo canceller is set to spare the voice, as people sing quietly far from a Mac.
 - `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
 - The score is how well the sung notes matched, times how much of the song was sung. Four fifths counts as all of it.
+- `crates/score/src/harmony.rs` works out the song's key from the melody. A phrase that is sung a third above or below it, in that
+  key, counts as in tune and adds 3 to the score, up to 15. These are harmonies that fit, not the ones on the record. Singing a
+  whole song about three semitones off can pass for one in some phrases.
 - Sound stays in memory: nothing is stored or sent anywhere.
 - It has been tuned with altered recordings of singers, not yet with people.
 

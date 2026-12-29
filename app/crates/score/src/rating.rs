@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use crate::harmony::{Key, Voice};
+
 /// Frames that someone may be late throughout, by the way sound takes to and
 /// from a headphone and their own reaction. About half a second.
 pub const REACH: usize = 32;
@@ -20,12 +22,29 @@ const BEST: f32 = 0.92;
 const WHOLE: f32 = 0.8;
 /// Seconds of singing that a score needs.
 const ENOUGH: f32 = 6.0;
+/// What each phrase sung as a second voice adds to the score, and the most they add.
+const BONUS: u8 = 3;
+const MOST: u8 = 15;
+/// A phrase is a second voice if this share of it is within `NEAR` semitones of
+/// one. It needs a few different notes, as anything fits a single one.
+const HELD: f32 = 0.75;
+const NEAR: f32 = 0.7;
+const FEWEST: usize = 4;
+const DIFFERENT: usize = 3;
+/// How many phrases before it a short phrase may need for that.
+const PHRASES: usize = 3;
 
 /// A note of the original and what was heard around it.
 pub struct Sung {
     pub start: usize,
     pub end: usize,
     pub pitch: f32,
+    /// How many semitones above that the singer's own voice goes, in a harmony.
+    pub shift: f32,
+    /// The first note of a phrase.
+    pub first: bool,
+    /// The first note of a phrase that was sung as a harmony.
+    pub harmony: bool,
     pub song_ms: u64,
     /// Pitches from `SLACK` before the note to `REACH + SLACK` after it.
     pub heard: Vec<f32>,
@@ -39,6 +58,10 @@ pub enum Hint {
     Low,
     High,
     OffTune,
+    /// A second voice, which adds to the score.
+    Harmony,
+    /// The same, but harmonies already added all they can.
+    MoreHarmony,
     /// Nobody sang.
     Quiet,
 }
@@ -52,6 +75,8 @@ pub struct Rating {
     pub pitch: u8,
     /// How much of the song was sung.
     pub sung: u8,
+    /// What harmonies added to the score.
+    pub harmony: u8,
 }
 
 /// The distance to the nearest octave of a note, from -6 to 6.
@@ -73,7 +98,7 @@ impl Sung {
         self.heard[from..from + self.length()]
             .iter()
             .filter(|p| !p.is_nan())
-            .map(|p| fold(p - self.pitch))
+            .map(|p| fold(p - self.pitch - self.shift))
     }
 
     /// How many semitones off, singing `late` frames late. `None` if it was not sung.
@@ -137,24 +162,75 @@ fn percent(share: f32) -> u8 {
     (share.clamp(0.0, 1.0) * 100.0).round() as u8
 }
 
-pub fn rate(sung: &[Sung]) -> Option<Rating> {
-    let (points, share) = compare(sung, lateness(sung));
-    let frames: usize = sung.iter().map(Sung::length).sum();
+fn bonus(sung: &[Sung]) -> u8 {
+    let phrases = sung.iter().filter(|s| s.harmony).count();
+    phrases.min((MOST / BONUS).into()) as u8 * BONUS
+}
+
+/// Whether the notes since `from` were sung as a second voice. If so, they are
+/// compared with that from now on. Short phrases are judged with those before.
+fn harmony(sung: &mut [Sung], from: usize, key: &Key) -> bool {
+    let varied = |notes: &[Sung]| {
+        let mut pitches: Vec<i32> = notes.iter().map(|s| s.pitch.round() as i32).collect();
+        pitches.sort_unstable();
+        pitches.dedup();
+        notes.len() >= FEWEST && pitches.len() >= DIFFERENT
+    };
+    let mut start = from;
+    for _ in 0..PHRASES {
+        if start == 0 || varied(&sung[start..]) {
+            break;
+        }
+        start = (0..start).rev().find(|&i| sung[i].first).unwrap_or(0);
+    }
+    if !varied(&sung[start..]) {
+        return false;
+    }
+    let before: Vec<f32> = sung[start..].iter().map(|s| s.shift).collect();
+    let recent = sung.len().saturating_sub(40).min(start);
+    for voice in [Voice::Above, Voice::Below] {
+        for note in &mut sung[start..] {
+            note.shift = key.interval(note.pitch, voice);
+        }
+        let late = lateness(&sung[recent..]);
+        let held = |notes: &[Sung]| {
+            let near = |n: &&Sung| n.off(late).is_some_and(|off| off.abs() < NEAR);
+            let near: usize = notes.iter().filter(near).map(Sung::length).sum();
+            let all: usize = notes.iter().map(Sung::length).sum();
+            near as f32 >= all as f32 * HELD
+        };
+        if held(&sung[start..]) && held(&sung[from..]) {
+            sung[from].harmony = true;
+            return true;
+        }
+    }
+    for (note, shift) in sung[start..].iter_mut().zip(before) {
+        note.shift = shift;
+    }
+    false
+}
+
+pub fn rate(sung_notes: &[Sung]) -> Option<Rating> {
+    let (points, share) = compare(sung_notes, lateness(sung_notes));
+    let frames: usize = sung_notes.iter().map(Sung::length).sum();
     let seconds = share * frames as f32 * crate::pitch::HOP as f32 / crate::pitch::RATE as f32;
     if seconds < ENOUGH {
         return None;
     }
     let pitch = ((points - CHANCE) / (BEST - CHANCE)).clamp(0.0, 1.0);
     let sung = (share / WHOLE).min(1.0);
+    let harmony = bonus(sung_notes);
     Some(Rating {
-        score: percent(pitch * sung),
+        score: (percent(pitch * sung) + harmony).min(100),
         pitch: percent(pitch),
         sung: percent(sung),
+        harmony,
     })
 }
 
 /// How the notes since `from` went.
-pub fn hint(sung: &[Sung], from: usize) -> Option<Hint> {
+pub fn hint(sung: &mut [Sung], from: usize, key: Option<&Key>) -> Option<Hint> {
+    sung[from].first = true;
     let late = lateness(&sung[sung.len().saturating_sub(40)..]);
     let phrase = &sung[from..];
     let (points, share) = compare(phrase, late);
@@ -167,6 +243,18 @@ pub fn hint(sung: &[Sung], from: usize) -> Option<Hint> {
     if points >= 0.6 {
         return Some(Hint::Nice);
     }
+    if let Some(key) = key {
+        let before = bonus(sung);
+        if harmony(sung, from, key) {
+            let more = bonus(sung) > before;
+            return Some(if more {
+                Hint::Harmony
+            } else {
+                Hint::MoreHarmony
+            });
+        }
+    }
+    let phrase = &sung[from..];
     let offs: Vec<f32> = phrase.iter().filter_map(|s| s.off(late)).collect();
     // Further away than this, higher and lower mean nothing: another octave is as near.
     let side = |test: fn(f32) -> bool| offs.iter().filter(|o| o.abs() < 4.0 && test(**o)).count();

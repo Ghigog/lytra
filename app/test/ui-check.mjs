@@ -363,19 +363,28 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   // Between the song's name and the score, and as wide as that side.
   const [artist, drawn, points_, side] = [await box('#artist'), await box('#melody'), await box('#singing'), await box('#song')];
   assert.ok(artist.bottom - 5 <= drawn.top && drawn.bottom <= points_.top && points_.bottom <= side.bottom, JSON.stringify([artist, drawn, points_]));
-  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 14 && drawn.height < 26, JSON.stringify([drawn, side]));
+  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 36 && drawn.height < 56, JSON.stringify([drawn, side]));
   assert.ok(await page.locator('.line.current').isVisible());
   await page.waitForTimeout(150);
   // An octave lower is right, so the singer's line is green.
-  const green = await page.locator('#melody').evaluate((c) => {
+  const count = (r, g, b) => page.locator('#melody').evaluate((c, colour) => {
     const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
     copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
     const { data } = copy.getImageData(0, 0, c.width / 2 - 20, c.height);
     let count = 0;
-    for (let i = 0; i < data.length; i += 4) count += data[i] === 0x7d && data[i + 1] === 0xff && data[i + 2] === 0xb2;
+    for (let i = 0; i < data.length; i += 4) count += colour.every((v, k) => data[i + k] === v);
     return count;
-  });
+  }, [r, g, b]);
+  const green = await count(0x7d, 0xff, 0xb2);
   assert.ok(green > 30, `${green}`);
+  assert.equal(await count(0xff, 0xb3, 0xdc), 0);
+  // A second voice is pink once it is held for a moment.
+  const harmony = points.map(([, p]) => p && [4, -3]);
+  const second = points.slice(0, 28).map(([t, p]) => [t, p && p + 4]);
+  await emit(page, 'melody', { restart: true, now: 10, original: points, harmony, singer: second });
+  await page.waitForTimeout(100);
+  const pink = await count(0xff, 0xb3, 0xdc);
+  assert.ok(pink > 15, `${pink}`);
   // Skipping forgets the rest of the melody.
   await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
   await page.waitForTimeout(100);
@@ -392,6 +401,8 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.equal(await page.locator('#lines').isVisible(), false);
   assert.equal(await page.locator('#rating-head').textContent(), 'Great singing');
   assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung');
+  await emit(page, 'rating', { title: 'Tide', score: 92, pitch: 91, sung: 94, harmony: 6 });
+  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune × 94% sung + 6% harmony');
   await page.clock.fastForward(9000);
   assert.equal(await page.locator('#rating').isVisible(), false);
   assert.equal(await page.locator('#lines').isVisible(), true);
