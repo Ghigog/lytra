@@ -123,7 +123,8 @@ func likeTheRecording(_ round: Int) {
 }
 likeTheRecording(1)
 // Right at the edge, where macOS has a resizing of its own that must stay off.
-for inset in [0.5, 1.5, 3.0] {
+let quick = CommandLine.arguments.count > 3
+for inset in quick ? [3.0, 9.0] : [0.5, 1.5, 3.0, 9.0] {
     let g = lytraWindow()!.1
     follows("edge-\(inset)", CGPoint(x: g.maxX - inset, y: g.midY), [CGSize(width: 60, height: 0), CGSize(width: -200, height: 0), .zero]) { CGSize(width: $0.width, height: 0) }
     follows("corner-\(inset)", CGPoint(x: g.maxX - inset, y: g.maxY - inset), [CGSize(width: -150, height: 90), .zero]) { $0 }
@@ -135,6 +136,7 @@ for inset in [0.5, 1.5, 3.0] {
     check(abs(moved.width - g.width) < 2 && abs(moved.height - g.height) < 2, "dot-\(inset): keeps the size, \(g) then \(moved)")
     look("dot-\(inset)")
 }
+if quick { exit(failed ? 1 : 0) }
 drag(bead(), [CGSize(width: before.minX - lytraWindow()!.1.minX, height: before.minY - lytraWindow()!.1.minY)], step: 0.02)
 
 outAndBack("4-beside-dot", beside(), CGSize(width: 0, height: 90), step: 0.016)

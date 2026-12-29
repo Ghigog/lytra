@@ -98,6 +98,7 @@ the microphone. Start the app with `--score` to turn it on at once.
   `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. The singer's own pitch is
   known about 0.3 seconds late.
 - The microphone's sound is made louder, and the echo canceller is set to spare the voice, as people sing quietly far from a Mac.
+  A second, strict one tells whether anyone sings at all, so that music from the speakers does not count.
 - `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
 - The score is how well the sung notes matched, times how much of the song was sung. Four fifths counts as all of it.
 - `crates/score/src/harmony.rs` works out the song's key from the melody. A phrase that is sung a third above or below it, in that
