@@ -56,8 +56,12 @@ jobs:
         with: { workspaces: app }
       - run: cargo test -p lytra-core --locked -- --ignored
 
+  # GitHub often has no Mac free for one of the two.
   mac:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix: { system: [macos-26, macos-15] }
+    runs-on: ${{ matrix.system }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -78,7 +82,7 @@ jobs:
           hdiutil create -volname Lytra -srcfolder /tmp/disk -format UDZO /tmp/out/Lytra-mac.dmg
       - uses: actions/upload-artifact@v7
         # Not wrapped in a zip, so the download is the disk image itself.
-        with: { path: /tmp/out/Lytra-mac.dmg, archive: false }
+        with: { path: /tmp/out/Lytra-mac.dmg, archive: false, overwrite: true }
       - name: Try the built app
         run: scripts/ci/try-mac.sh /tmp/try
       - name: Compare ways to move the window (temporary)
@@ -108,7 +112,7 @@ jobs:
         run: scripts/ci/try-vocals.sh /tmp/try
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: mac-try, path: /tmp/try, if-no-files-found: ignore }
+        with: { name: "${{ matrix.system }}-try", path: /tmp/try, if-no-files-found: ignore }
 
   windows:
     runs-on: windows-2025
