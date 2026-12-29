@@ -306,7 +306,7 @@ fn begin(window: &WebviewWindow, overlay: &Overlay, edge: Option<Edge>) {
         let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
         (size.width, size.height)
     });
-    if edge.is_some() || std::env::var_os("LYTRA_MOVE_LEAVES").is_some() {
+    if edge.is_some() || std::env::var_os("LYTRA_MOVE_STAYS").is_none() {
         platform::resizing(window, true);
     }
     overlay.lock().resize = match (window_rect(window), platform::cursor(window), largest) {

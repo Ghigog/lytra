@@ -86,7 +86,7 @@ jobs:
       - name: Try the built app
         run: scripts/ci/try-mac.sh /tmp/try
       - name: Compare ways to move the window (temporary)
-        if: success() || failure()
+        if: matrix.system == 'macos-26' && (success() || failure())
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           swiftc -O scripts/ci/squish.swift -o /tmp/squish; mkdir -p /tmp/old /tmp/cmp
@@ -97,8 +97,8 @@ jobs:
             try "the build Nico has" /tmp/old/Lytra.app/Contents/MacOS/lytra
           fi
           new=target/release/bundle/macos/Lytra.app/Contents/MacOS/lytra
-          try "own drag, stays in its space" $new
-          try "own drag, leaves its space" env LYTRA_MOVE_LEAVES=1 $new
+          try "own drag, leaves its space" $new
+          try "own drag, stays in its space" env LYTRA_MOVE_STAYS=1 $new
       - name: Drag on and near the handle
         if: success() || failure()
         run: |
