@@ -188,12 +188,19 @@ function showRating({ title, score, pitch, sung, harmony }) {
   setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
   setText($('rating-detail'), `${title}: ${pitch}% in tune${harmony ? ` + ${harmony}% harmony` : ''}. You sang ${sung}% of it.`);
   lastScore = score;
-  const left = mode === 'synced' && clock.playing ? lyrics.lines.at(-1).startMs + LAST_LINE_MS - clock.position() : 0;
+  const last = lyrics.lines?.findLast((line) => line.text.trim())?.startMs ?? 0;
+  const left = mode === 'synced' && clock.playing ? last + LAST_LINE_MS - clock.position() : 0;
   clearTimeout(ratingTimer);
   ratingTimer = setTimeout(() => {
     document.body.classList.add('rated');
     ratingTimer = setTimeout(hideRating, 15000);
   }, Math.max(0, left));
+}
+/** Whether the last words were reached. Without their times, the last tenth of the song counts. */
+function lastWords() {
+  const position = clock.position();
+  if (mode === 'synced') return position >= (lyrics.lines.findLast((line) => line.text.trim()) ?? lyrics.lines.at(-1)).startMs;
+  return clock.duration > 0 && position > clock.duration * 0.9;
 }
 function hideRating() {
   clearTimeout(ratingTimer);
@@ -206,6 +213,11 @@ function onEvent(name, payload) {
   if (name === 'melody') {
     melody.add(payload);
     return makeRoom();
+  }
+  if (name === 'stopping') {
+    // The person paused or stopped, which is heard a little later.
+    if (lastWords()) send('rate_song');
+    return;
   }
   if (name === 'starting') {
     startsAt = performance.now() + payload;
@@ -222,6 +234,7 @@ function onEvent(name, payload) {
     if (payload.kind === 'nowPlaying') change = clock.update(payload);
     else clock.reset();
     melody.hold(payload.kind === 'nowPlaying' && !payload.playing);
+    if (change === 'pause' && !document.body.classList.contains('rated') && lastWords()) send('rate_song');
     if (payload.playing && ['new', 'play', 'seek'].includes(change)) hideRating();
     render(change !== 'steady', !['steady', 'nudge', 'play', 'pause'].includes(change));
   } else if (name === 'lyrics') {

@@ -3,7 +3,7 @@
 import { sampleSong, sampleLines } from './sample.js';
 
 /**
- * `onEvent(name, payload)` receives 'song', 'lyrics', 'overlay', 'singing', 'melody', 'rating' and 'starting'.
+ * `onEvent(name, payload)` receives 'song', 'lyrics', 'overlay', 'singing', 'melody', 'rating', 'stopping' and 'starting'.
  * Returns `invoke(command, args)`.
  */
 export async function connect(onEvent) {
@@ -48,7 +48,7 @@ export async function connect(onEvent) {
   };
 
   await Promise.all([
-    ...['song', 'lyrics', 'overlay', 'singing', 'melody', 'rating', 'starting'].map((name) =>
+    ...['song', 'lyrics', 'overlay', 'singing', 'melody', 'rating', 'stopping', 'starting'].map((name) =>
       tauri.event.listen(name, (event) => receive(name, event.payload))),
     tauri.event.listen('sample', (event) => setSample(event.payload === true)),
   ]);

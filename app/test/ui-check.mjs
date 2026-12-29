@@ -468,6 +468,24 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   await page.close();
 });
 
+await check('stopping after the last words asks for the rating', async () => {
+  const page = await open('', { tauri: true });
+  const last = sampleLines.at(-1).startMs;
+  const asked = () => page.evaluate(() => window.__calls.splice(0).filter(([name]) => name === 'rate_song').length);
+  await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines });
+  await emit(page, 'song', song(last - 3000));
+  await emit(page, 'stopping', null);
+  await emit(page, 'song', song(last - 2500, { playing: false }));
+  assert.equal(await asked(), 0);
+  await emit(page, 'song', song(last + 100));
+  await emit(page, 'stopping', null);
+  assert.equal(await asked(), 1);
+  // The last words began only between the pause and hearing it.
+  await emit(page, 'song', song(last + 200, { playing: false }));
+  assert.equal(await asked(), 1);
+  await page.close();
+});
+
 await check('a skip counts down to the sound', async () => {
   const page = await open('', { tauri: true });
   await emit(page, 'song', song(0, { playing: false }));

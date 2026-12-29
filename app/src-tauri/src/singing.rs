@@ -107,8 +107,14 @@ impl State {
         if self.ending || (&next.title, &next.artist) == (&song.title, &song.artist) {
             return None;
         }
-        let rating = self.scorer.as_ref()?.rating();
         self.ending = true;
+        self.result()
+    }
+
+    /// How it went so far.
+    fn result(&self) -> Option<Result> {
+        let (song, _) = self.song.as_ref()?;
+        let rating = self.scorer.as_ref()?.rating();
         Some(Result {
             title: song.title.clone(),
             rating: rating.filter(|r| r.sung >= LEAST_SUNG)?,
@@ -240,6 +246,16 @@ pub fn follow(app: &AppHandle, event: &SourceEvent) {
 /// The player went on, and it will be heard after the delay.
 pub fn coming(app: &AppHandle, event: &SourceEvent) {
     if let Some(result) = app.state::<Singing>().inner().lock().coming(event) {
+        let _ = app.emit("rating", result);
+    }
+}
+
+/// The person stopped the song after its last words, which the page knows. The
+/// song may still go on later, and the rating with it.
+#[tauri::command]
+pub fn rate_song(app: AppHandle) {
+    let state = app.state::<Singing>().inner().lock();
+    if let Some(result) = state.result() {
         let _ = app.emit("rating", result);
     }
 }

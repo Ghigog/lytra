@@ -68,8 +68,9 @@ struct DelayLine {
     last: Option<(Instant, SourceEvent)>,
     /// Whether the last event was a skip, and how long before it that was.
     skipped: Option<Duration>,
-    /// Whether the last event went on with a paused song.
+    /// Whether the last event went on with a paused song, or stopped one.
     resumed: bool,
+    paused: bool,
 }
 
 impl DelayLine {
@@ -77,9 +78,11 @@ impl DelayLine {
     fn push(&mut self, now: Instant, event: SourceEvent) -> Option<SourceEvent> {
         let before = self.last.replace((now, event.clone()));
         self.skipped = None;
-        self.resumed = !self.delay.is_zero()
-            && matches!((&before, &event),
-                (Some((_, SourceEvent::NowPlaying(old))), SourceEvent::NowPlaying(new)) if !old.playing && new.playing);
+        let plays = |event: &SourceEvent| matches!(event, SourceEvent::NowPlaying(s) if s.playing);
+        let played = before.as_ref().is_some_and(|(_, last)| plays(last));
+        let waits = !self.delay.is_zero() && before.is_some();
+        self.resumed = waits && !played && plays(&event);
+        self.paused = waits && played && !plays(&event);
         if self.delay.is_zero() {
             return Some(event);
         }
@@ -188,6 +191,12 @@ impl Delayed {
         self.shared.lock().0.resumed
     }
 
+    /// Whether the event pushed last stopped the song, which goes on being
+    /// heard for the delay.
+    pub fn paused(&self) -> bool {
+        self.shared.lock().0.paused
+    }
+
     pub fn delay(&self) -> Duration {
         self.shared.lock().0.delay
     }
@@ -260,9 +269,9 @@ mod tests {
         assert_eq!(line.take_due(t + MS(1500)), Some(at(10_000, true)));
         assert_eq!(line.take_due(t + MS(1500)), None);
         assert_eq!(line.take_due(t + MS(2200)), Some(at(10_700, false)));
-        assert!(!line.resumed);
+        assert!(line.paused && !line.resumed);
         line.push(t + MS(5000), at(10_700, true));
-        assert!(line.resumed);
+        assert!(line.resumed && !line.paused);
         line.push(t + MS(6000), at(11_700, true));
         assert!(!line.resumed);
     }

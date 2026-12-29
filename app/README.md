@@ -26,13 +26,15 @@ App to interface, as Tauri events. Payloads are the JSON form of the types in `c
 | `lyrics` | `LyricsState` |
 | `overlay` | `{ "corner": "topLeft" \| "topRight" \| "bottomRight" \| "bottomLeft", "resizing": bool }` |
 | `singing` | `{ "on": bool, "score": number or null, "hint": "spotOn" \| "nice" \| "low" \| "high" \| "offTune" \| "quiet" or null }` |
-| `rating` | `{ "title": string, "score", "pitch", "sung": 0 to 100 }`, when a song ends |
+| `rating` | `{ "title": string, "score", "pitch", "sung": 0 to 100 }`, near the end of a song, or when it is paused after the last words. It covers the lyrics until something plays |
+| `stopping` | none, when the player pauses or stops, which is heard after the delay |
 | `sample` | `true` or `false`: show the built-in sample song |
 
 Interface to app, as Tauri commands:
 
 | Command | Arguments | Does |
 | --- | --- | --- |
+| `rate_song` | none | Asks for the `rating` of the song so far |
 | `snapshot` | none | Returns `{ song, lyrics, overlay, singing, sample }`. Call once after listening to events. |
 | `start_drag` | none | Moves the window with the pointer |
 | `toggle_resizing` | none | Turns edge resizing on or off |
