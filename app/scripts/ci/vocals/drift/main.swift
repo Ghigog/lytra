@@ -3,6 +3,7 @@
 import Foundation
 setvbuf(stdout, nil, _IOLBF, 0)
 func report(_ values: [String: Any]) {}
+func reportLater(_ values: @escaping () -> [String: Any]) {}
 var failed = false
 for rate in [48_000.0, 44_100.0, 96_000.0] {
     for hopSeconds in [0.4, 1.39] {
