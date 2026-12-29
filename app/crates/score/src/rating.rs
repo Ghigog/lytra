@@ -10,13 +10,16 @@ pub const REACH: usize = 32;
 /// Frames that a single note may be early or late on top of that.
 pub const SLACK: usize = 8;
 
-/// Semitones off that still count in full, and from which nothing counts.
-const FULL: f32 = 0.5;
-const NONE: f32 = 1.5;
+/// Semitones off that still count in full, and from which nothing counts. Half
+/// a semitone is what people begin to hear as wrong.
+const FULL: f32 = 0.25;
+const NONE: f32 = 1.1;
+/// Up to here it is the same note.
+const SAME: f32 = 0.5;
 /// A melody that has nothing to do with the song still gets about this share of
 /// the points by chance, and a very good singer this.
-const CHANCE: f32 = 0.2;
-const BEST: f32 = 0.92;
+const CHANCE: f32 = 0.15;
+const BEST: f32 = 0.96;
 /// Singing this share of the notes counts as the whole song. Nobody sings every
 /// ad-lib, and echo cancelling swallows some notes.
 const WHOLE: f32 = 0.8;
@@ -130,7 +133,7 @@ impl Sung {
 fn lateness(sung: &[Sung]) -> usize {
     let matches = |late: usize| -> usize {
         sung.iter()
-            .map(|s| s.away(SLACK + late).filter(|a| a.abs() < FULL).count())
+            .map(|s| s.away(SLACK + late).filter(|a| a.abs() < SAME).count())
             .sum()
     };
     (0..=REACH)
@@ -260,7 +263,7 @@ pub fn hint(sung: &mut [Sung], from: usize, key: Option<&Key>) -> Option<Hint> {
     let offs: Vec<f32> = phrase.iter().filter_map(|s| s.off(late)).collect();
     // Further away than this, higher and lower mean nothing: another octave is as near.
     let side = |test: fn(f32) -> bool| offs.iter().filter(|o| o.abs() < 4.0 && test(**o)).count();
-    let (low, high) = (side(|o| o < -FULL), side(|o| o > FULL));
+    let (low, high) = (side(|o| o < -SAME), side(|o| o > SAME));
     Some(if low * 10 >= offs.len() * 6 {
         Hint::Low
     } else if high * 10 >= offs.len() * 6 {

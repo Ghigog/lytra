@@ -1,6 +1,7 @@
 //! The "Score my singing" menu item: compares what the microphone hears with
 //! the voice that vocal removal takes out, and tells the interface how it goes.
 
+use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,33 @@ const LEAST_SUNG: u8 = 15;
 pub struct Items {
     pub switch: CheckMenuItem<Wry>,
     pub status: MenuItem<Wry>,
+}
+
+/// Samples of the original to take in after each piece from the microphone, of
+/// 100 ms. All at once would hold up the singer's line for a quarter of a second.
+const PART: usize = 1600;
+const PARTS: usize = 3;
+/// With more than this waiting, the microphone must have stopped.
+const MOST_PARTS: usize = 50;
+
+/// The original's voice, and what is played instead.
+struct Part {
+    at: i64,
+    voice: Vec<f32>,
+    played: Vec<f32>,
+}
+
+fn split<'a>(at: i64, voice: &'a [f32], played: &'a [f32]) -> impl Iterator<Item = Part> + 'a {
+    // The two are as long as each other, but may not be if something went wrong.
+    let mut played = played.chunks(PART);
+    (at..)
+        .step_by(PART)
+        .zip(voice.chunks(PART))
+        .map(move |(at, voice)| Part {
+            at,
+            voice: voice.to_vec(),
+            played: played.next().unwrap_or_default().to_vec(),
+        })
 }
 
 /// The `singing` event.
@@ -77,6 +105,9 @@ impl Load {
 struct State {
     /// Exists while scoring is on.
     scorer: Option<Scorer>,
+    /// What of the original the scorer did not take in yet.
+    waiting: VecDeque<Part>,
+    listening: bool,
     song: Option<(NowPlaying, Instant)>,
     /// Whether the rating of this song was sent, as another one is on its way.
     ending: bool,
@@ -204,6 +235,8 @@ pub fn begin(app: &AppHandle) {
         let mut scorer = Scorer::default();
         scorer.only(state.view.parts.clone());
         state.scorer = Some(scorer);
+        state.waiting.clear();
+        state.listening = false;
         state.view.on = true;
         let _ = app.emit("singing", &state.view);
     }
@@ -313,11 +346,18 @@ pub fn hear(app: &AppHandle, sound: Sound) {
         };
         match sound {
             Sound::Restart => {
+                state.waiting.clear();
                 scorer.restart();
                 return;
             }
             Sound::Original { at, voice, played } => {
-                scorer.original(at, &voice, &played);
+                state.waiting.extend(split(at, &voice, &played));
+                if state.listening && state.waiting.len() < MOST_PARTS {
+                    return; // bit by bit, after the microphone's
+                }
+                for part in state.waiting.drain(..) {
+                    scorer.original(part.at, &part.voice, &part.played);
+                }
                 state.load.add(began.elapsed());
                 let _ = app.emit("melody", scorer.melody());
                 return;
@@ -327,9 +367,14 @@ pub fn hear(app: &AppHandle, sound: Sound) {
                     // The time goes on, but nobody is listened to.
                     sound.fill(0.0);
                 }
+                state.listening = true;
                 let hint = scorer.microphone(at, &sound, song_ms);
-                state.load.add(began.elapsed());
                 let _ = app.emit("melody", scorer.melody());
+                let count = state.waiting.len().min(PARTS);
+                for part in state.waiting.drain(..count) {
+                    scorer.original(part.at, &part.voice, &part.played);
+                }
+                state.load.add(began.elapsed());
                 if let Some(hint) = hint {
                     let score = scorer.rating().map(|r| r.score);
                     log::line(&format!("singing: {hint:?}, {score:?} so far"));
@@ -340,7 +385,10 @@ pub fn hear(app: &AppHandle, sound: Sound) {
                 return;
             }
             Sound::Microphone { name } => format!("Listening with {name}"),
-            Sound::NoMicrophone { message } => message,
+            Sound::NoMicrophone { message } => {
+                state.listening = false;
+                message
+            }
             Sound::Voice { .. } => return, // see above
         }
     };
@@ -367,6 +415,18 @@ mod tests {
             duration_ms: 200_000,
             playing: false,
         })
+    }
+
+    #[test]
+    fn the_original_is_taken_in_parts() {
+        let sound: Vec<f32> = (0..4000).map(|v| v as f32).collect();
+        let parts: Vec<_> = split(-100, &sound, &sound).collect();
+        let starts: Vec<_> = parts.iter().map(|p| p.at).collect();
+        assert_eq!(starts, [-100, 1500, 3100]);
+        let voice: Vec<f32> = parts.iter().flat_map(|p| p.voice.clone()).collect();
+        assert_eq!(voice, sound);
+        assert_eq!(parts[2].voice, parts[2].played);
+        assert_eq!(split(0, &sound, &[]).count(), 3);
     }
 
     #[test]

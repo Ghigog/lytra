@@ -407,6 +407,22 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   const green = await count(0x7d, 0xff, 0xb2);
   assert.ok(green > 30, `${green}`);
   assert.equal(await count(0xff, 0xb3, 0xdc), 0);
+  // A consonant does not break the line, a breath does. The dot is where the voice was half a second ago.
+  const columns = async (hole) => {
+    const steady = Array.from({ length: 160 }, (_, i) => [7.5 + i / 64, i >= 60 && i < 60 + hole ? null : 60]);
+    await emit(page, 'melody', { restart: true, now: 10, original: points.map(([t]) => [t, null]), singer: steady });
+    await page.waitForTimeout(100);
+    return page.locator('#melody').evaluate((c) => {
+      const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+      copy.drawImage(c, 0, 0);
+      const { data } = copy.getImageData(0, 0, c.width, c.height);
+      const filled = Array.from({ length: c.width }, (_, x) => Array.from({ length: c.height }, (_, y) => data[(y * c.width + x) * 4 + 3]).some((v) => v > 60));
+      const first = filled.indexOf(true), dot = Math.round(c.width * (2 - 0.55) / 4);
+      return { broken: filled.slice(first, dot).filter((v) => !v).length, dot: filled[dot], after: filled[Math.round(c.width * 0.45)] };
+    });
+  };
+  assert.deepEqual(await columns(16), { broken: 0, dot: true, after: false });
+  assert.ok((await columns(40)).broken > 5);
   // A second voice is pink once it is held for a moment.
   const harmony = points.map(([, p]) => p && [4, -3]);
   const second = points.slice(0, 28).map(([t, p]) => [t, p && p + 4]);

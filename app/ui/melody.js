@@ -3,13 +3,20 @@
 
 /** Seconds on each side of now. */
 const BEHIND = 2, AHEAD = 2;
-/** A singer's pitch is known this much later at most. Until then the last one stands for now. */
-const LATE = 0.6;
-const FULL = 0.5; // semitones that still count in full, as in crates/score
-const NONE = 1.5;
+/** The singer's line ends this much before now. By then the pitch is known, so
+ * the line grows evenly and what was drawn never changes. */
+const LATE = 0.55;
+/** Consonants and unsure moments up to this long, in seconds, do not break the line. */
+const BRIDGE = 0.4;
+/** How long the dot waits for the voice to go on. */
+const WAIT = 0.3;
+/** Seconds on each side over which the pitch is evened out, and its colour. */
+const SMOOTH = 0.07, STEADY = 0.12;
+/** Semitones off that are green, and that are yellow. */
+const FULL = 0.4, NONE = 1.1;
 const DARK = '#0b2545', FREE = '#e9f3fd', HARMONY = '#ffb3dc';
 /** Semitones off that still count for a second voice, and seconds of one before it shows. */
-const NEAR = 0.7, HELD = 0.8;
+const NEAR = 0.7, OTHER = 1.5, HELD = 0.8;
 /** Pictures per second. More would keep the Mac busy, which vocal removal needs. */
 const RATE = 30;
 /** The fewest semitones from top to bottom. */
@@ -27,6 +34,7 @@ export function createMelody(canvas, sings = () => true) {
   const context = canvas.getContext('2d');
   let original = []; // [seconds, semitones or null, and how far away the voices above and below are]
   let singer = []; // the same, with a colour
+  let sung = []; // the singer's line, evened out, without the moments of silence
   let start = null; // what performance.now() is at 0 seconds
   let timer = null;
   let paused = false;
@@ -49,8 +57,47 @@ export function createMelody(canvas, sings = () => true) {
     scale ??= { ...wanted };
   }
 
+  /** Evens out the singer's points: singing glides, but what is measured trembles. */
+  function even() {
+    const points = singer.filter(([, pitch]) => pitch !== null);
+    let from = 0;
+    sung = points.map(([t], i) => {
+      while (points[from][0] < t - STEADY) from++;
+      let sum = 0, total = 0;
+      const count = new Map();
+      for (let j = from; j < points.length && points[j][0] <= t + STEADY; j++) {
+        const [at, pitch, colour] = points[j];
+        const weight = 1 - Math.abs(at - t) / SMOOTH;
+        if (weight > 0) sum += weight * pitch, total += weight;
+        count.set(colour, (count.get(colour) ?? 0) + 1);
+      }
+      const colour = [...count].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+      return [t, sum / total, colour, i > 0 && t - points[i - 1][0] <= BRIDGE];
+    });
+  }
+
+  /** The singer's line up to `end`, and where the dot is, if anywhere. */
+  function trailTo(end) {
+    const next = sung.findIndex(([t]) => t > end);
+    const known = next < 0 ? sung.length : next;
+    const trail = sung.slice(0, known);
+    const last = trail.at(-1);
+    if (!last) return { trail };
+    const after = sung[known];
+    if (after?.[3]) {
+      // On the way to the next point.
+      const share = (end - last[0]) / (after[0] - last[0]);
+      const pitch = last[1] + (after[1] - last[1]) * share;
+      trail.push([end, pitch, last[2], true]);
+      return { trail, dot: [pitch, last[2], 1] };
+    }
+    const rest = 1 - (end - last[0]) / WAIT;
+    return { trail, dot: rest > 0 ? [last[1], last[2], Math.min(1, 1.5 * rest)] : null };
+  }
+
   /** The octave to show the singer in. It stays for as long as the voice goes on. */
   let octave = null;
+  let voiceAt = -Infinity; // when the singer was last heard
   let since = null; // when the singer began to hold a second voice, and last did
   function place(t, pitch) {
     // Being a little late is fine.
@@ -63,8 +110,10 @@ export function createMelody(canvas, sings = () => true) {
       for (const by of voices) beside = Math.min(beside, Math.abs(nearest(pitch, to + by) - to - by));
     }
     const to = near ?? scale?.middle ?? pitch;
+    if (t - voiceAt > BRIDGE) octave = null; // the second voice may go on after a breath
+    voiceAt = t;
     if (octave === null || Math.abs(pitch + octave - to) > 8) octave = nearest(pitch, to) - pitch;
-    if (apart > FULL && beside <= NEAR) {
+    if (apart > OTHER && beside <= NEAR) {
       since ??= { from: t };
       since.last = t;
       return [t, pitch + octave, t - since.from >= HELD ? HARMONY : FREE];
@@ -129,26 +178,28 @@ export function createMelody(canvas, sings = () => true) {
     context.fillStyle = '#fff';
     context.fillRect(x(now) - 1, 0, 2, height);
 
-    const trail = singer.filter(([t]) => t > now - BEHIND - 0.1 && t <= now);
-    const latest = trail.at(-1);
-    const singing = held === null && latest && latest[1] !== null && now - latest[0] < LATE;
-    if (singing) trail.push([now, latest[1], latest[2]]);
-    line(trail, thick * 0.5 + 2, DARK);
-    // One stroke for each stretch of the same colour.
-    for (let from = 0; from < trail.length; ) {
-      let to = from + 1;
-      while (to < trail.length && trail[to][2] === trail[from][2]) to++;
-      if (trail[from][2]) line(trail.slice(Math.max(0, from - 1), to), thick * 0.5, trail[from][2]);
-      from = to;
+    const end = now - LATE;
+    const { trail, dot } = trailTo(end);
+    // One stroke for each stretch of the same colour, after a dark one for all.
+    const strokes = [];
+    for (const point of trail) {
+      const stroke = strokes.at(-1);
+      if (stroke && point[3] && stroke.style === point[2]) stroke.points.push(point);
+      else strokes.push({ style: point[2], points: point[3] && stroke ? [stroke.points.at(-1), point] : [point] });
     }
-    if (singing) {
+    for (const { points } of strokes) line(points, thick * 0.5 + 2, DARK);
+    for (const { points, style } of strokes) line(points, thick * 0.5, style);
+    if (dot && held === null) {
+      const [pitch, colour, alpha] = dot;
+      context.globalAlpha = alpha;
       context.beginPath();
-      context.arc(x(now), y(latest[1]), thick * 0.95, 0, 7);
-      context.fillStyle = latest[2];
+      context.arc(x(end), y(pitch), thick * 0.95, 0, 7);
+      context.fillStyle = colour;
       context.strokeStyle = DARK;
       context.lineWidth = 1.5;
       context.fill();
       context.stroke();
+      context.globalAlpha = 1;
     }
 
     // Fade out at both ends.
@@ -167,8 +218,8 @@ export function createMelody(canvas, sings = () => true) {
     },
 
     /** Takes a `melody` event: what is heard now, and new points of both lines. */
-    add({ restart, cut, now, original: next, harmony = [], singer: sung }) {
-      if (restart) original = [], singer = [], octave = since = held = null;
+    add({ restart, cut, now, original: next, harmony = [], singer: heard }) {
+      if (restart) original = [], singer = [], octave = since = held = null, voiceAt = -Infinity;
       if (cut != null) {
         // What was on its way is not heard any more. It may be another song now.
         original = original.filter(([t]) => t >= cut);
@@ -178,10 +229,8 @@ export function createMelody(canvas, sings = () => true) {
       original.push(...next.map((p, i) => (p[1] !== null && harmony[i] ? [...p, ...harmony[i]] : p)));
       const time = performance.now() / 1000 - start;
       if (next.length) fit(next.filter(([t]) => start === null || sings(t - time)));
-      for (const [t, pitch] of sung) {
-        if (pitch === null) octave = null; // the second voice may go on after a breath
-        singer.push(pitch === null ? [t, null, null] : place(t, pitch));
-      }
+      for (const [t, pitch] of heard) if (pitch !== null) singer.push(place(t, pitch));
+      even();
       if (now == null) return;
       const from = performance.now() / 1000 - now;
       // Events come a little unevenly, so follow them slowly.
@@ -206,12 +255,15 @@ export function createMelody(canvas, sings = () => true) {
         .filter(([t]) => t <= held || t > now)
         .map(([t, ...rest]) => [t <= held ? t + now - held : t, ...rest]);
       original = move(original), singer = move(singer);
+      voiceAt = singer.at(-1)?.[0] ?? -Infinity;
+      even();
       held = null;
     },
 
     clear() {
       clearInterval(timer);
-      original = [], singer = [], notes = [];
+      original = [], singer = [], sung = [], notes = [];
+      voiceAt = -Infinity;
       start = octave = since = scale = wanted = timer = held = null;
     },
   };
