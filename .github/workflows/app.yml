@@ -85,7 +85,9 @@ jobs:
         run: |
           swiftc -O scripts/ci/squish.swift -o /tmp/squish
           target/release/bundle/macos/Lytra.app/Contents/MacOS/lytra --sample > /tmp/try/squish.log 2>&1 & sleep 5
-          pid=$!; code=0; /tmp/squish $pid /tmp/try || code=$?; kill $pid; cat /tmp/try/squish.log; exit $code
+          pid=$!; code=0; /tmp/squish $pid /tmp/try || code=$?; kill $pid; cat /tmp/try/squish.log
+          ! grep -q 'correcting' /tmp/try/squish.log || { echo 'FAIL the page was stretched'; code=1; }
+          exit $code
       - name: Try removing vocals in the built app
         if: success() || failure()
         run: scripts/ci/try-vocals.sh /tmp/try
