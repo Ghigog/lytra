@@ -25,9 +25,6 @@ mod imp {
     /// Only a panel in an accessory app can appear over full-screen apps.
     pub fn prepare(app: &mut App, window: &WebviewWindow) -> tauri::Result<()> {
         app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-        if std::env::var("LYTRA_NATIVE").is_ok() {
-            window.set_resizable(true)?;
-        }
         let panel = window.to_panel::<LyricsPanel>()?;
         panel.set_level(PanelLevel::Status.value());
         if let Err(error) = panel.add_style_mask(StyleMask::empty().nonactivating_panel().into()) {
@@ -55,18 +52,6 @@ mod imp {
     pub fn moved(window: &WebviewWindow) {
         if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
             mac_space::keep(panel.as_panel().windowNumber());
-        }
-    }
-
-    /// Around a change of size.
-    pub fn resizing(window: &WebviewWindow, on: bool) {
-        if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
-            let number = panel.as_panel().windowNumber();
-            if on {
-                mac_space::leave(number);
-            } else {
-                mac_space::come_back(number);
-            }
         }
     }
 
@@ -135,8 +120,6 @@ mod imp {
     pub fn settle(_window: &WebviewWindow) {}
 
     pub fn moved(_window: &WebviewWindow) {}
-
-    pub fn resizing(_window: &WebviewWindow, _on: bool) {}
 
     pub fn shown_size(_window: &WebviewWindow) -> Option<(f64, f64)> {
         None
