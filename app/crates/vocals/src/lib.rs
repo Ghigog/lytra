@@ -338,7 +338,6 @@ fn follow(
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::{channel, Receiver};
     use std::time::Instant;
 
@@ -356,8 +355,17 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         model::pretend_downloaded(&dir);
         let helper = dir.join("helper");
-        fs::write(&helper, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program writes it: a file that this one has open for writing
+        // can be held open by what other tests start, and then does not run.
+        let written = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r##"printf '#!/bin/sh\n%s\n' "$1" > "$0"; chmod +x "$0""##,
+            ])
+            .arg(&helper)
+            .arg(script)
+            .status();
+        assert!(written.unwrap().success());
         let (tx, rx) = channel();
         let (sound_tx, sounds) = channel();
         let vocals = Vocals::new(
