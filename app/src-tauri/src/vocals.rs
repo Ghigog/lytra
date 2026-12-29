@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use lytra_vocals::{Status, Vocals};
 use tauri::menu::{CheckMenuItem, MenuItem};
-use tauri::{App, AppHandle, Manager, Wry};
+use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
-use crate::{singing, Playback};
+use crate::{log, singing, Playback};
 
 pub struct Items {
     pub switch: CheckMenuItem<Wry>,
@@ -51,12 +51,17 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     let sound_handle = handle.clone();
     let on_status = move |status| {
-        println!("vocals: {status:?}");
+        log::line(&format!("vocals: {status:?}"));
         let delay = match status {
             Status::On { delay, .. } => delay,
             _ => Duration::ZERO,
         };
-        handle.state::<Playback>().delayed.set_delay(delay);
+        let delayed = &handle.state::<Playback>().delayed;
+        let changed = delayed.delay() != delay;
+        delayed.set_delay(delay);
+        if changed && !delay.is_zero() {
+            let _ = handle.emit("starting", delay.as_millis() as u64);
+        }
         let app = handle.clone();
         // Not waited for: the main thread may itself be turning this off.
         let _ = handle.run_on_main_thread(move || {
@@ -71,7 +76,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         });
     };
     let on_sound = move |sound| singing::hear(&sound_handle, sound);
-    app.manage(Vocals::new(helper, models, on_status, on_sound));
+    app.manage(Vocals::new(helper, models, on_status, on_sound, log::line));
     if std::env::args().any(|arg| arg == "--remove-vocals") {
         app.state::<Vocals>().start();
     }
@@ -121,6 +126,12 @@ pub fn toggle(app: &AppHandle) {
         vocals.start();
     } else {
         vocals.stop();
+    }
+}
+
+pub fn skip(app: &AppHandle, ago: Duration) {
+    if let Some(vocals) = app.try_state::<Vocals>() {
+        vocals.skip(ago);
     }
 }
 

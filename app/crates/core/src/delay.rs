@@ -11,6 +11,34 @@ use std::time::{Duration, Instant};
 
 use crate::types::SourceEvent;
 
+/// A position that is this far from where the song should be is a jump.
+const JUMP_MS: u64 = 3000;
+/// A song that changes this close to its end has ended by itself.
+const END_MS: u64 = 6000;
+
+/// Whether the person went elsewhere, so that nobody wants to hear the sound that
+/// is still on its way. Returns how long ago the new part began.
+fn skipped(before: &SourceEvent, now: &SourceEvent) -> Option<Duration> {
+    let (SourceEvent::NowPlaying(old), SourceEvent::NowPlaying(new)) = (before, now) else {
+        return None;
+    };
+    let other = (&old.title, &old.artist) != (&new.title, &new.artist);
+    if !other && old.position_ms.abs_diff(new.position_ms) < JUMP_MS {
+        return None;
+    }
+    // Without a length it is not known, and cutting off an ending is worse than a wait.
+    let ended = old.duration_ms == 0 || old.position_ms + END_MS >= old.duration_ms;
+    if ended && (other || new.position_ms < JUMP_MS) {
+        return None;
+    }
+    let ago = if new.position_ms < JUMP_MS {
+        new.position_ms
+    } else {
+        0
+    };
+    Some(Duration::from_millis(ago))
+}
+
 /// `event` as it would be reported `later`.
 fn moved_on(event: &SourceEvent, later: Duration) -> SourceEvent {
     let mut event = event.clone();
@@ -25,22 +53,40 @@ fn moved_on(event: &SourceEvent, later: Duration) -> SourceEvent {
     event
 }
 
+/// The song standing still.
+fn stopped(mut event: SourceEvent) -> SourceEvent {
+    if let SourceEvent::NowPlaying(song) = &mut event {
+        song.playing = false;
+    }
+    event
+}
+
 #[derive(Default)]
 struct DelayLine {
     delay: Duration,
     waiting: VecDeque<(Instant, SourceEvent)>,
     last: Option<(Instant, SourceEvent)>,
+    /// Whether the last event was a skip, and how long before it that was.
+    skipped: Option<Duration>,
 }
 
 impl DelayLine {
     /// An event arrived. Returns it if it is due at once.
     fn push(&mut self, now: Instant, event: SourceEvent) -> Option<SourceEvent> {
-        self.last = Some((now, event.clone()));
+        let before = self.last.replace((now, event.clone()));
+        self.skipped = None;
         if self.delay.is_zero() {
             return Some(event);
         }
+        self.skipped = before.and_then(|(at, last)| {
+            skipped(&moved_on(&last, now.saturating_duration_since(at)), &event)
+        });
+        let shown = self.skipped.map(|_| {
+            self.waiting.clear();
+            stopped(event.clone())
+        });
         self.waiting.push_back((now + self.delay, event));
-        None
+        shown
     }
 
     /// The delay changed. Returns what to show from now on.
@@ -57,11 +103,7 @@ impl DelayLine {
         }
         // Nothing is heard until the delay has passed, so the song stands still.
         self.waiting.push_back((now + delay, current.clone()));
-        let mut still = current;
-        if let SourceEvent::NowPlaying(song) = &mut still {
-            song.playing = false;
-        }
-        Some(still)
+        Some(stopped(current))
     }
 
     fn take_due(&mut self, now: Instant) -> Option<SourceEvent> {
@@ -123,12 +165,20 @@ impl Delayed {
         Self { shared }
     }
 
-    pub fn push(&self, event: SourceEvent) {
+    /// Returns something if the person skipped to another song or place. Then the
+    /// sound that is on its way should not be heard, up to that long ago. The
+    /// new song shows at once, and starts when its sound does.
+    pub fn push(&self, event: SourceEvent) -> Option<Duration> {
         let mut guard = self.shared.lock();
         if let Some(event) = guard.0.push(Instant::now(), event) {
             (self.shared.sink)(event);
         }
         self.shared.changed.notify_one();
+        guard.0.skipped
+    }
+
+    pub fn delay(&self) -> Duration {
+        self.shared.lock().0.delay
     }
 
     pub fn set_delay(&self, delay: Duration) {
@@ -199,6 +249,44 @@ mod tests {
         assert_eq!(line.take_due(t + MS(1500)), Some(at(10_000, true)));
         assert_eq!(line.take_due(t + MS(1500)), None);
         assert_eq!(line.take_due(t + MS(2200)), Some(at(10_700, false)));
+    }
+
+    #[test]
+    fn skipping_drops_what_nobody_wants_to_hear() {
+        let song = |title: &str, position_ms, playing| {
+            let SourceEvent::NowPlaying(song) = at(position_ms, playing) else {
+                unreachable!()
+            };
+            SourceEvent::NowPlaying(NowPlaying {
+                title: title.into(),
+                ..song
+            })
+        };
+        let mut line = DelayLine::default();
+        let t = Instant::now();
+        line.set_delay(t, MS(5000));
+        assert_eq!(line.push(t, song("a", 10_000, true)), None);
+        // To another song and straight back: only the last one counts.
+        let shown = line.push(t + MS(1000), song("b", 400, true));
+        assert_eq!(shown, Some(song("b", 400, false)));
+        assert_eq!(line.skipped, Some(MS(400)));
+        let shown = line.push(t + MS(2000), song("a", 0, true));
+        assert_eq!(shown, Some(song("a", 0, false)));
+        assert_eq!(line.push(t + MS(3000), song("a", 1000, true)), None);
+        assert_eq!(line.skipped, None);
+        assert_eq!(line.take_due(t + MS(6999)), None);
+        assert_eq!(line.take_due(t + MS(7000)), Some(song("a", 0, true)));
+        // A jump within the song.
+        let shown = line.push(t + MS(4000), song("a", 90_000, true));
+        assert_eq!(shown, Some(song("a", 90_000, false)));
+        assert_eq!(line.skipped, Some(MS(0)));
+        // The end of the song may be heard in full.
+        assert_eq!(
+            line.push(t + MS(5000), song("a", 197_000, true)),
+            Some(song("a", 197_000, false))
+        );
+        assert_eq!(line.push(t + MS(8000), song("b", 0, true)), None);
+        assert_eq!(line.skipped, None);
     }
 
     #[test]

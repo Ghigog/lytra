@@ -90,6 +90,10 @@ if arguments.count == 2 {
     // The app closes our input when it wants us to stop, and so does its death.
     Thread.detachNewThread {
         while let command = readLine() {
+            if command.hasPrefix("skip "), let ms = Double(command.dropFirst(5)) {
+                DispatchQueue.main.async { skip(ms / 1000) }
+                continue
+            }
             let on = command == "score on"
             wantsScore.withLock { $0 = on }
             DispatchQueue.main.async { scoring.want(on) }
@@ -130,6 +134,7 @@ let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .
 // few times with more room, then give up and leave the original playing.
 let tooSlow = Failure("This Mac could not keep up, so the original sound is back.")
 var live: Live?
+func skip(_ ago: Double) { live?.skip(ago) }
 var startedForScore = false
 var lastMissed = 0
 var reportedSound = false
@@ -165,6 +170,28 @@ func recover(_ why: String, _ live: Live) {
     start(modelTime: min(max(modelTime, live.slowestHop), modelTime * 1.5))
 }
 
+// macOS sometimes gives a capture nothing but zeros after a while, with no error,
+// and keeps the original silenced. Only making it again helps. That cannot be told
+// from an app that plays silence, so wait until all sound so far has been heard:
+// then nothing gets lost if it was a pause. Less and less often while it stays quiet.
+var everHeard = false
+var quietTries = 0
+let quietWaits = [0.0, 10, 30, 60]
+
+func listenAgainIfDeaf(_ live: Live) -> Bool {
+    if live.hasHeardSound { everHeard = true; if live.silentFor < 1 { quietTries = 0 } }
+    let wait = max(live.delay + 0.3, quietWaits[min(quietTries, quietWaits.count - 1)])
+    guard everHeard, live.silentFor > wait, othersPlay() else { return false }
+    quietTries += 1
+    report(["state": "reconnecting", "silentMs": Int(live.silentFor * 1000)])
+    start(modelTime: modelTime)
+    Deaf.rebuilt()
+    // It has been allowed, so the app need not tell the person that nothing arrives.
+    reportedSound = true
+    report(["state": "hearing"])
+    return true
+}
+
 // Ends the program, and with it the silence, if the checks below hang.
 let checked = OSAllocatedUnfairLock(initialState: uptime())
 Thread.detachNewThread {
@@ -172,6 +199,7 @@ Thread.detachNewThread {
     fail(tooSlow)
 }
 
+var lastLoad = uptime()
 let timer = DispatchSource.makeTimerSource(queue: .main)
 timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
 timer.setEventHandler {
@@ -187,9 +215,16 @@ timer.setEventHandler {
         return
     }
     scoring.checkMicrophone()
+    if listenAgainIfDeaf(now) { return }
     if now.hasHeardSound, !reportedSound {
         reportedSound = true
         report(["state": "hearing"])
+    }
+    if uptime() - lastLoad > 30 {
+        lastLoad = uptime()
+        // For the log: how much time there is, and how much of it is needed.
+        report(["state": "load", "slowestMs": Int(now.slowestHop * 1000), "hopMs": Int(Double(try! hop(for: modelTime)) / 44.1),
+                "missed": now.missedSamples, "silentMs": Int(now.silentFor * 1000), "heat": ProcessInfo.processInfo.thermalState.rawValue])
     }
     let missed = now.missedSamples - lastMissed
     if missed > 0 {

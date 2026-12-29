@@ -114,6 +114,7 @@ struct Run {
     telling: Mutex<()>,
     child: Mutex<Option<(Child, Option<ChildStdin>)>>,
     scoring: Arc<AtomicBool>,
+    log: fn(&str),
 }
 
 impl Run {
@@ -121,13 +122,17 @@ impl Run {
         self.wanted.load(Ordering::SeqCst)
     }
 
-    fn tell_scoring(&self) {
+    fn say(&self, command: &str) {
         let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, Some(stdin))) = &mut *child {
-            let on = self.scoring.load(Ordering::SeqCst);
             // Fails only if the helper has just ended, which is noticed elsewhere.
-            let _ = writeln!(stdin, "score {}", if on { "on" } else { "off" });
+            let _ = writeln!(stdin, "{command}");
         }
+    }
+
+    fn tell_scoring(&self) {
+        let on = self.scoring.load(Ordering::SeqCst);
+        self.say(if on { "score on" } else { "score off" });
     }
 
     fn stop(&self) {
@@ -156,6 +161,7 @@ pub struct Vocals {
     on_status: Arc<OnStatus>,
     on_sound: Arc<OnSound>,
     scoring: Arc<AtomicBool>,
+    log: fn(&str),
     run: Mutex<Option<Arc<Run>>>,
 }
 
@@ -167,6 +173,7 @@ impl Vocals {
         models: PathBuf,
         on_status: impl Fn(Status) + Send + Sync + 'static,
         on_sound: impl Fn(Sound) + Send + Sync + 'static,
+        log: fn(&str),
     ) -> Self {
         Self {
             helper,
@@ -174,6 +181,7 @@ impl Vocals {
             on_status: Arc::new(on_status),
             on_sound: Arc::new(on_sound),
             scoring: Arc::default(),
+            log,
             run: Mutex::new(None),
         }
     }
@@ -185,6 +193,7 @@ impl Vocals {
             telling: Mutex::new(()),
             child: Mutex::new(None),
             scoring: self.scoring.clone(),
+            log: self.log,
         });
         self.replace(Some(run.clone()));
         let (helper, models) = (self.helper.clone(), self.models.clone());
@@ -216,6 +225,15 @@ impl Vocals {
         let run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(run) = &*run {
             run.tell_scoring();
+        }
+    }
+
+    /// Keeps the sound that is still on its way from being heard, up to what was
+    /// played this long ago.
+    pub fn skip(&self, ago: Duration) {
+        let run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(run) = &*run {
+            run.say(&format!("skip {}", ago.as_millis()));
         }
     }
 
@@ -306,8 +324,9 @@ fn follow(
             Ok(Report::Microphone { name }) => hear(Sound::Microphone { name }),
             Ok(Report::NoMicrophone { message }) => hear(Sound::NoMicrophone { message }),
             Ok(Report::Failed { message }) => return Err(message),
-            Ok(Report::Other) => {}
-            Err(_) => eprintln!("vocals: {line}"),
+            // Such as how it copes. Goes to the log.
+            Ok(Report::Other) => (run.log)(&format!("vocals: {line}")),
+            Err(_) => (run.log)(&format!("vocals: {line}")),
         }
     }
     if run.wanted() {
@@ -350,6 +369,7 @@ mod tests {
             move |s| {
                 let _ = sound_tx.send(s);
             },
+            |_| {},
         );
         (vocals, rx, sounds, dir)
     }

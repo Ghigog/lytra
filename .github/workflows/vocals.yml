@@ -46,6 +46,23 @@ jobs:
       - name: Score singing along with what another app is playing
         if: success() || failure()
         run: scripts/ci/vocals/score.sh /tmp/vocals /tmp/model/*.mlpackage
+      - name: Skip, which should be silent for about as long as the delay
+        if: success() || failure()
+        run: |
+          SKIP_AT=10 scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 35 | tee /tmp/vocals/skip.txt
+          python3 - <<'END'
+          import json, re
+          delay = [json.loads(l)["delayMs"] / 1000 for l in open("/tmp/vocals/long.log") if '"delayMs"' in l]
+          silence = float(re.search(r"longest silence ([\d.]+)", open("/tmp/vocals/skip.txt").read())[1])
+          print(delay, silence)
+          assert len(delay) == 1 and delay[0] - 2 < silence < delay[0] + 1
+          END
+      - name: Let the capture go silent, as macOS sometimes does
+        if: success() || failure()
+        run: |
+          scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 60 "" 25
+          grep -q '"reconnecting"' /tmp/vocals/long.log
+          [ "$(grep -c '"reconnecting"' /tmp/vocals/long.log)" = 1 ]
       - name: Play on for longer than a song
         if: success() || failure()
         run: scripts/ci/vocals/long.sh /tmp/vocals /tmp/model/*.mlpackage 360

@@ -109,6 +109,8 @@ pub struct Scorer {
     /// Of `sung`, how many had their hint.
     hinted: usize,
     melody: Melody,
+    /// Anything the original sang before this sample is not heard.
+    cut: i64,
 }
 
 impl Default for Scorer {
@@ -124,6 +126,7 @@ impl Default for Scorer {
             sung: Vec::new(),
             hinted: 0,
             melody: Melody::default(),
+            cut: i64::MIN,
         }
     }
 }
@@ -258,10 +261,32 @@ impl Scorer {
         self.played = Track::default();
         self.played_sound.clear();
         self.ahead.clear();
+        self.cut = i64::MIN;
         self.melody = Melody {
             restart: true,
             ..Melody::default()
         };
+    }
+
+    /// The person skipped, so nothing is heard for `seconds` from now.
+    pub fn skip_ahead(&mut self, seconds: f64) {
+        let Some((_, now)) = self.singer.track.range else {
+            return;
+        };
+        self.cut = now + (seconds * RATE as f64) as i64;
+        let start = self.original.track.start();
+        let cut = self.cut;
+        self.ahead
+            .retain(|note| start + (note.start * HOP) as i64 >= cut);
+        let coming = self.played.range.map_or(0, |r| r.1) - now;
+        let coming = usize::try_from(coming).unwrap_or(0);
+        self.played_sound
+            .iter_mut()
+            .rev()
+            .take(coming)
+            .for_each(|v| *v = 0.0);
+        self.melody.original.clear();
+        self.melody.cut = Some(cut as f64 / RATE as f64);
     }
 
     /// What to draw that was not returned before.
@@ -271,15 +296,32 @@ impl Scorer {
 
     /// The removed voice, and what will be heard instead of the original.
     pub fn original(&mut self, at: i64, voice: &[f32], played: &[f32]) {
+        let skipped = usize::try_from(self.cut.saturating_sub(at)).unwrap_or(0);
+        let mut played = played.to_vec();
+        played.iter_mut().take(skipped).for_each(|v| *v = 0.0);
         let (Some(voice), Some(played)) = (
             self.original.track.fit(at, voice),
-            self.played.fit(at, played),
+            self.played.fit(at, &played),
         ) else {
             self.restart();
-            return self.original(at, voice, played);
+            return self.original(at, voice, &played);
         };
-        self.ahead
-            .extend(self.original.push(&voice, &mut self.melody.original));
+        let mut shown = Vec::new();
+        let notes = self.original.push(&voice, &mut shown);
+        let start = self.original.track.start();
+        let cut = self.cut;
+        self.ahead.extend(
+            notes
+                .into_iter()
+                .filter(|n| start + (n.start * HOP) as i64 >= cut),
+        );
+        let heard = |p: &Point| f64::from(p.0) * RATE as f64 >= cut as f64;
+        self.melody.original.extend(
+            shown
+                .into_iter()
+                .map(|p| Point(p.0, p.1.filter(|_| heard(&p)))),
+        );
+
         self.played_sound.extend(played);
         while self.played_sound.len() > 30 * RATE {
             self.played_sound.pop_front();
@@ -505,6 +547,26 @@ mod tests {
         assert!(sung.singer.last().unwrap().0 > 0.9);
         scorer.restart();
         assert!(scorer.melody().restart);
+    }
+
+    #[test]
+    fn a_skipped_part_is_neither_shown_nor_missed() {
+        let mut scorer = Scorer::default();
+        let tune = sing(20, |p| p);
+        let quiet = vec![0.0; tune.len()];
+        scorer.original(0, &tune[..6 * RATE], &quiet[..6 * RATE]);
+        scorer.microphone(0, &quiet[..RATE], 0);
+        scorer.melody();
+        scorer.skip_ahead(8.0); // so up to 9
+        assert_eq!(scorer.melody().cut, Some(9.0));
+        scorer.original(6 * RATE as i64, &tune[6 * RATE..], &quiet[6 * RATE..]);
+        let melody = scorer.melody().original;
+        let first = melody.iter().find(|p| p.1.is_some()).unwrap();
+        assert!((8.9..9.2).contains(&first.0), "{first:?}");
+        for at in (RATE..18 * RATE).step_by(1600) {
+            scorer.microphone(at as i64, &tune[at..at + 1600], 0);
+        }
+        assert!(scorer.rating().unwrap().sung > 95);
     }
 
     #[test]

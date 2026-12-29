@@ -351,9 +351,9 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   const singing = page.locator('#singing');
   assert.equal(await singing.isVisible(), false);
   await emit(page, 'singing', { on: true, score: null, hint: null });
-  assert.equal((await singing.innerText()).trim(), 'Sing along');
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '–% Sing along');
   await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
-  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '72 A bit low ↓');
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '72% A bit low ↓');
   const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
   const stage = (await box('#stage')).left;
   const points = Array.from({ length: 60 }, (_, i) => [7 + i / 10, i % 20 < 3 ? null : 60 + (i % 7)]);
@@ -365,15 +365,27 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.ok(artist.bottom - 5 <= drawn.top && drawn.bottom <= points_.top && points_.bottom <= side.bottom, JSON.stringify([artist, drawn, points_]));
   assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 14 && drawn.height < 26, JSON.stringify([drawn, side]));
   assert.ok(await page.locator('.line.current').isVisible());
-  await page.waitForTimeout(100);
+  await page.waitForTimeout(150);
   // An octave lower is right, so the singer's line is green.
   const green = await page.locator('#melody').evaluate((c) => {
-    const { data } = c.getContext('2d').getImageData(0, 0, c.width / 2 - 20, c.height);
+    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+    copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
+    const { data } = copy.getImageData(0, 0, c.width / 2 - 20, c.height);
     let count = 0;
     for (let i = 0; i < data.length; i += 4) count += data[i] === 0x7d && data[i + 1] === 0xff && data[i + 2] === 0xb2;
     return count;
   });
   assert.ok(green > 30, `${green}`);
+  // Skipping forgets the rest of the melody.
+  await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
+  await page.waitForTimeout(100);
+  const ahead = await page.locator('#melody').evaluate((c) => {
+    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+    copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
+    const { data } = copy.getImageData(c.width / 2 + 10, 0, c.width / 2 - 10, c.height);
+    return data.some((v) => v);
+  });
+  assert.equal(ahead, false);
   await page.clock.install();
   await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
   assert.equal(await page.locator('#rating').isVisible(), true);
@@ -387,6 +399,19 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.equal(await singing.isVisible(), false);
   assert.equal(await page.locator('#melody').isVisible(), false);
   assert.ok((await box('#stage')).left <= stage);
+  await page.close();
+});
+
+await check('a skip counts down to the sound', async () => {
+  const page = await open('', { tauri: true });
+  await emit(page, 'song', song(0, { playing: false }));
+  const artist = await page.locator('#artist').textContent();
+  await emit(page, 'starting', 1500);
+  assert.equal(await page.locator('#artist').textContent(), 'Starts in 2…');
+  await page.waitForTimeout(700);
+  assert.equal(await page.locator('#artist').textContent(), 'Starts in 1…');
+  await emit(page, 'song', song(0));
+  assert.equal(await page.locator('#artist').textContent(), artist);
   await page.close();
 });
 

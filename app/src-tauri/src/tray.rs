@@ -1,14 +1,14 @@
 //! The menu bar or tray menu. The window has no Dock or taskbar entry, so this
 //! is the only way to quit.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager};
 
-use crate::{overlay, set_guess_words, set_sample, singing, vocals, Sample};
+use crate::{log, overlay, set_guess_words, set_sample, singing, vocals, Sample};
 
 /// The credits that the vocal model's licence asks for. Only the Mac app has them,
 /// as only it can download the model.
@@ -18,6 +18,21 @@ fn credits(app: &AppHandle) -> Option<PathBuf> {
     }
     let path = app.path().resource_dir().ok()?.join("CREDITS.txt");
     path.is_file().then_some(path)
+}
+
+/// In the system's file manager.
+fn show_file(path: &Path) {
+    let _ = if cfg!(target_os = "macos") {
+        Command::new("/usr/bin/open").arg("-R").arg(path).spawn()
+    } else if cfg!(windows) {
+        let mut select = std::ffi::OsString::from("/select,");
+        select.push(path);
+        Command::new("explorer").arg(select).spawn()
+    } else {
+        Command::new("xdg-open")
+            .arg(path.parent().unwrap_or(path))
+            .spawn()
+    };
 }
 
 pub fn create(app: &App) -> tauri::Result<()> {
@@ -63,7 +78,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
     if credits(app.handle()).is_some() {
         menu = menu.text("credits", "Credits and licences");
     }
-    let menu = menu.item(&quit).build()?;
+    let menu = menu.text("log", "Show log file").item(&quit).build()?;
 
     let mut tray = TrayIconBuilder::with_id("lytra")
         .tooltip("Lytra")
@@ -84,6 +99,11 @@ pub fn create(app: &App) -> tauri::Result<()> {
                 if let Some(path) = credits(app) {
                     // In the text editor, whatever opens .txt files otherwise.
                     let _ = Command::new("/usr/bin/open").arg("-t").arg(path).status();
+                }
+            }
+            "log" => {
+                if let Some(path) = log::path(app) {
+                    show_file(&path);
                 }
             }
             "quit" => app.exit(0),

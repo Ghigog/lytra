@@ -2,7 +2,7 @@
 //! the voice that vocal removal takes out, and tells the interface how it goes.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use lytra_core::{NowPlaying, SourceEvent};
 use lytra_score::{Hint, Rating, Scorer};
@@ -11,7 +11,7 @@ use serde::Serialize;
 use tauri::menu::{CheckMenuItem, MenuItem};
 use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
-use crate::vocals;
+use crate::{log, vocals};
 
 const HINT: &str = "Sing along and see how well you hit the notes";
 /// A song position that is this much further back than expected is a jump.
@@ -43,11 +43,39 @@ struct Result {
     rating: Rating,
 }
 
+/// How much of the time goes into scoring, for the log.
+struct Load {
+    since: Instant,
+    busy: Duration,
+}
+
+impl Default for Load {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            busy: Duration::ZERO,
+        }
+    }
+}
+
+impl Load {
+    fn add(&mut self, busy: Duration) {
+        self.busy += busy;
+        let time = self.since.elapsed();
+        if time > Duration::from_secs(30) {
+            let share = self.busy.as_secs_f64() / time.as_secs_f64();
+            log::line(&format!("singing: busy {:.0}% of the time", share * 100.0));
+            *self = Self::default();
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Exists while scoring is on.
     scorer: Option<Scorer>,
     song: Option<(NowPlaying, Instant)>,
+    load: Load,
     view: View,
 }
 
@@ -178,9 +206,18 @@ fn show(app: &AppHandle, on: bool, status: &str) {
 pub fn follow(app: &AppHandle, event: &SourceEvent) {
     let mut state = app.state::<Singing>().inner().lock();
     if let Some(result) = state.follow(event) {
-        println!("singing: {result:?}");
+        log::line(&format!("singing: {result:?}"));
         let _ = app.emit("rating", result);
         let _ = app.emit("singing", &state.view);
+    }
+}
+
+/// The person skipped, so nothing is heard for a while.
+pub fn skip(app: &AppHandle, silence: Duration) {
+    let mut state = app.state::<Singing>().inner().lock();
+    if let Some(scorer) = &mut state.scorer {
+        scorer.skip_ahead(silence.as_secs_f64());
+        let _ = app.emit("melody", scorer.melody());
     }
 }
 
@@ -189,6 +226,8 @@ pub fn hear(app: &AppHandle, sound: Sound) {
     let status = {
         let mut state = app.state::<Singing>().inner().lock();
         let song_ms = state.song_ms();
+        let state = &mut *state;
+        let began = Instant::now();
         let Some(scorer) = &mut state.scorer else {
             return;
         };
@@ -199,15 +238,17 @@ pub fn hear(app: &AppHandle, sound: Sound) {
             }
             Sound::Original { at, voice, played } => {
                 scorer.original(at, &voice, &played);
+                state.load.add(began.elapsed());
                 let _ = app.emit("melody", scorer.melody());
                 return;
             }
             Sound::Singer { at, sound } => {
                 let hint = scorer.microphone(at, &sound, song_ms);
+                state.load.add(began.elapsed());
                 let _ = app.emit("melody", scorer.melody());
                 if let Some(hint) = hint {
                     let score = scorer.rating().map(|r| r.score);
-                    println!("singing: {hint:?}, {score:?} so far");
+                    log::line(&format!("singing: {hint:?}, {score:?} so far"));
                     state.view.score = score;
                     state.view.hint = Some(hint);
                     let _ = app.emit("singing", &state.view);
@@ -218,7 +259,7 @@ pub fn hear(app: &AppHandle, sound: Sound) {
             Sound::NoMicrophone { message } => message,
         }
     };
-    println!("singing: {status}");
+    log::line(&format!("singing: {status}"));
     let handle = app.clone();
     // Not waited for: the main thread may itself be turning this off.
     let _ = app.run_on_main_thread(move || {

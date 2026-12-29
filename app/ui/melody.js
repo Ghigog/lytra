@@ -7,9 +7,13 @@ const BEHIND = 2, AHEAD = 2;
 const LATE = 0.6;
 const FULL = 0.5; // semitones that still count in full, as in crates/score
 const NONE = 1.5;
-const DARK = '#0b2545';
+const DARK = '#0b2545', FREE = '#e9f3fd';
+/** Pictures per second. More would keep the Mac busy, which vocal removal needs. */
+const RATE = 30;
+/** The fewest semitones from top to bottom. */
+const LEAST = 8;
 
-const colourOf = (off) => (Math.abs(off) <= FULL ? '#7dffb2' : Math.abs(off) <= NONE ? '#ffd76a' : '#ff8fa8');
+const colourOf = (off) => (off <= FULL ? '#7dffb2' : off <= NONE ? '#ffd76a' : '#ff8fa8');
 
 /** Moves `pitch` by octaves to be as near to `to` as possible, as any octave counts. */
 export const nearest = (pitch, to) => pitch - 12 * Math.round((pitch - to) / 12);
@@ -19,57 +23,81 @@ export function createMelody(canvas) {
   let original = []; // [seconds, semitones or null]
   let singer = []; // the same, with a colour
   let start = null; // what performance.now() is at 0 seconds
-  let middle = null; // the pitch halfway up
-  let frame = null;
+  let timer = null;
 
-  /** What the original sang at `t`, or just before or after it. */
-  function originalAt(t) {
-    let found = null, apart = 0.15;
-    for (const [at, pitch] of original) {
-      if (pitch !== null && Math.abs(at - t) < apart) [found, apart] = [pitch, Math.abs(at - t)];
+  // The scale fits the notes of the last minute and changes slowly, so that a
+  // line moves up and down only when the singing does.
+  let notes = [];
+  let scale = null; // what is shown: the middle, and semitones from top to bottom
+  let wanted = null;
+  let last = 0;
+
+  function fit(points) {
+    for (const [, pitch] of points) if (pitch !== null) notes.push(pitch);
+    if (notes.length < 10) return;
+    notes = notes.slice(-3000);
+    const sorted = [...notes].sort((a, b) => a - b);
+    const low = sorted[Math.floor(sorted.length * 0.03)], high = sorted[Math.floor(sorted.length * 0.97)];
+    wanted = { middle: (low + high) / 2, range: Math.max(LEAST, high - low + 1) };
+    scale ??= { ...wanted };
+  }
+
+  /** The octave to show the singer in. It stays for as long as the voice goes on. */
+  let octave = null;
+  function place(t, pitch) {
+    // Being a little late is fine.
+    let near = null, apart = Infinity;
+    for (let i = original.length - 1; i >= 0 && original[i][0] > t - 0.3; i--) {
+      const [at, to] = original[i];
+      if (to === null || at > t + 0.05) continue;
+      const off = Math.abs(nearest(pitch, to) - to);
+      if (off < apart) [near, apart] = [to, off];
     }
-    return found;
+    const to = near ?? scale?.middle ?? pitch;
+    if (octave === null || Math.abs(pitch + octave - to) > 8) octave = nearest(pitch, to) - pitch;
+    return [t, pitch + octave, near === null ? FREE : colourOf(apart)];
   }
 
   function draw() {
-    frame = requestAnimationFrame(draw);
     const width = canvas.clientWidth, height = canvas.clientHeight;
-    if (!width || !height) return;
-    const scale = devicePixelRatio;
-    if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
-      canvas.width = Math.round(width * scale);
-      canvas.height = Math.round(height * scale);
+    if (!width || !height || document.hidden) return;
+    const dots = devicePixelRatio;
+    if (canvas.width !== Math.round(width * dots) || canvas.height !== Math.round(height * dots)) {
+      canvas.width = Math.round(width * dots);
+      canvas.height = Math.round(height * dots);
     }
-    context.setTransform(scale, 0, 0, scale, 0, 0);
+    context.setTransform(dots, 0, 0, dots, 0, 0);
     context.clearRect(0, 0, width, height);
     context.lineCap = context.lineJoin = 'round';
 
-    const now = performance.now() / 1000 - start;
-    const visible = original.filter(([t]) => t > now - BEHIND - 0.1 && t < now + AHEAD + 0.1);
-    const pitches = visible.filter(([, p]) => p !== null).map(([, p]) => p);
-    let range = 7; // semitones from top to bottom
-    if (pitches.length) {
-      const low = Math.min(...pitches), high = Math.max(...pitches);
-      middle = middle === null ? (low + high) / 2 : middle + ((low + high) / 2 - middle) * 0.06;
-      range = Math.max(range, high - low);
+    const time = performance.now() / 1000;
+    const now = time - start;
+    if (wanted) {
+      const step = 1 - Math.exp(-Math.min(1, time - last) / 4);
+      for (const key in wanted) scale[key] += (wanted[key] - scale[key]) * step;
     }
+    last = time;
+
     const thick = Math.max(3, Math.min(9, height * 0.17));
     const edge = thick * 0.5 + 1.5; // the lines stay whole
     const x = (t) => ((t - now + BEHIND) / (BEHIND + AHEAD)) * width;
-    const y = (p) => Math.min(height - edge, Math.max(edge, height / 2 - ((p - (middle ?? p)) / range) * (height - 2 * edge)));
-
+    const y = (p) => {
+      const up = scale ? (p - scale.middle) / scale.range : 0;
+      return Math.min(height - edge, Math.max(edge, height / 2 - up * (height - 2 * edge)));
+    };
     const line = (points, thickness, style) => {
       context.lineWidth = thickness;
       context.strokeStyle = style;
       context.beginPath();
-      let last = null;
+      let before = null;
       for (const [t, p] of points) {
-        if (p !== null) context[last === null ? 'moveTo' : 'lineTo'](x(t), y(p));
-        last = p;
+        if (p !== null) context[before === null ? 'moveTo' : 'lineTo'](x(t), y(p));
+        before = p;
       }
       context.stroke();
     };
 
+    const visible = original.filter(([t]) => t > now - BEHIND - 0.1 && t < now + AHEAD + 0.1);
     line(visible, thick + 2, 'rgb(11 37 69 / .75)');
     line(visible, thick, '#e9f3fd');
     line(visible.filter(([t]) => t <= now), thick, '#5fb8e6');
@@ -95,14 +123,20 @@ export function createMelody(canvas) {
     if (singing) {
       context.beginPath();
       context.arc(x(now), y(latest[1]), thick * 0.95, 0, 7);
-      context.fillStyle = context.shadowColor = latest[2];
+      context.fillStyle = latest[2];
       context.strokeStyle = DARK;
       context.lineWidth = 1.5;
-      context.shadowBlur = 6;
       context.fill();
-      context.shadowBlur = 0;
       context.stroke();
     }
+
+    // Fade out at both ends.
+    const fade = context.createLinearGradient(0, 0, width, 0);
+    for (const [at, alpha] of [[0, 0], [0.05, 1], [0.95, 1], [1, 0]]) fade.addColorStop(at, `rgb(0 0 0 / ${alpha})`);
+    context.globalCompositeOperation = 'destination-in';
+    context.fillStyle = fade;
+    context.fillRect(0, 0, width, height);
+    context.globalCompositeOperation = 'source-over';
   }
 
   return {
@@ -112,32 +146,34 @@ export function createMelody(canvas) {
     },
 
     /** Takes a `melody` event: what is heard now, and new points of both lines. */
-    add({ restart, now, original: next, singer: sung }) {
-      if (restart) original = [], singer = [], middle = null;
-      original.push(...next);
-      for (const [t, pitch] of sung) {
-        if (pitch === null) {
-          singer.push([t, null, null]);
-          continue;
-        }
-        const to = originalAt(t);
-        const near = nearest(pitch, to ?? middle ?? pitch);
-        singer.push([t, near, colourOf(to === null ? Infinity : near - to)]);
+    add({ restart, cut, now, original: next, singer: sung }) {
+      if (restart) original = [], singer = [], octave = null;
+      if (cut != null) {
+        // What was on its way is not heard any more. It may be another song now.
+        const from = start === null ? -Infinity : performance.now() / 1000 - start;
+        original = original.filter(([t]) => t < from || t >= cut);
+        notes = [];
       }
-      if (now === null) return;
+      original.push(...next);
+      if (next.length) fit(next);
+      for (const [t, pitch] of sung) {
+        if (pitch === null) octave = null;
+        singer.push(pitch === null ? [t, null, null] : place(t, pitch));
+      }
+      if (now == null) return;
       const from = performance.now() / 1000 - now;
       // Events come a little unevenly, so follow them slowly.
       start = start === null || Math.abs(from - start) > 0.5 ? from : start + (from - start) * 0.05;
       const old = now - BEHIND - 1;
       while (original.length && original[0][0] < old) original.shift();
       while (singer.length && singer[0][0] < old) singer.shift();
-      frame ??= requestAnimationFrame(draw);
+      timer ??= setInterval(draw, 1000 / RATE);
     },
 
     clear() {
-      cancelAnimationFrame(frame);
-      original = [], singer = [];
-      start = middle = frame = null;
+      clearInterval(timer);
+      original = [], singer = [], notes = [];
+      start = octave = scale = wanted = timer = null;
     },
   };
 }

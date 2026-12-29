@@ -97,11 +97,20 @@ the microphone. Start the app with `--score` to turn it on at once.
 - While it is on, the sound waits another 2 seconds, so that the melody can be shown before it is heard (`melodyAhead` in
   `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. The singer's own pitch is
   known about 0.3 seconds late.
+- The microphone's sound is made louder, and the echo canceller is set to spare the voice, as people sing quietly far from a Mac.
+- `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
 - The score is how well the sung notes matched, times how much of the song was sung. Four fifths counts as all of it.
 - Sound stays in memory: nothing is stored or sent anywhere.
 - It has been tuned with altered recordings of singers, not yet with people.
 
 `cargo run --release -p lytra-score --example score` scores recordings.
+
+**Skipping.** Sound is heard seconds after the player plays it. When the person changes the song or jumps, `crates/core/src/delay.rs`
+notices, the helper drops the sound that is still on its way, and the new song shows at once with a countdown until it is heard.
+A song that ends by itself is heard to the end.
+
+**Log.** "Show log file" in the menu opens it. On the Mac it is `~/Library/Logs/com.ghigog.lytra/lytra.log`. It says what Lytra did,
+which songs played and how busy it was. It holds no sound.
 
 ## Known limits
 

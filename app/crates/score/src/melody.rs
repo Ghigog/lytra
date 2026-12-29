@@ -14,6 +14,8 @@ pub struct Melody {
     pub restart: bool,
     /// What is heard now, in seconds. Known while the microphone is on.
     pub now: Option<f64>,
+    /// Forget what the original sings before this: it was skipped.
+    pub cut: Option<f64>,
     pub original: Vec<Point>,
     pub singer: Vec<Point>,
 }

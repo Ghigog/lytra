@@ -16,6 +16,19 @@ let mode = '';
 let timer = null;
 let shown = -1; // the current line on screen
 
+/** After a skip the sound takes a few seconds, so say so in place of the artist. */
+let startsAt = 0;
+let startTimer = null;
+function starting() {
+  const seconds = Math.ceil((startsAt - performance.now()) / 1000);
+  return seconds > 0 && !song.playing ? `Starts in ${seconds}…` : '';
+}
+function countDown() {
+  clearTimeout(startTimer);
+  render();
+  if (starting()) startTimer = setTimeout(countDown, ((startsAt - performance.now()) % 1000) + 20);
+}
+
 const modeOf = () => {
   if (song.kind === 'unavailable') return 'unavailable';
   if (song.kind !== 'nowPlaying') return 'idle';
@@ -70,7 +83,7 @@ function render(retime = false, moved = retime) {
   const playingSong = song.kind === 'nowPlaying';
   const named = $('title').textContent + '\n' + $('artist').textContent;
   setText($('title'), playingSong ? song.title : 'Lytra');
-  setText($('artist'), playingSong ? song.artist : mode === 'idle' ? 'Play a song to start' : '');
+  setText($('artist'), playingSong ? starting() || song.artist : mode === 'idle' ? 'Play a song to start' : '');
   if (named !== $('title').textContent + '\n' + $('artist').textContent) fitSong();
   $('title').title = playingSong ? song.title : '';
 
@@ -144,7 +157,7 @@ function showSinging({ on, score, hint }) {
   const node = $('singing');
   node.hidden = !on;
   node.dataset.hint = hint ?? '';
-  setText(node.firstElementChild, score == null ? '' : `${score}`);
+  setText(node.firstElementChild, score == null ? '–%' : `${score}%`);
   setText(node.lastElementChild, hints[hint] || (score == null ? 'Sing along' : ''));
   fitSong();
   if (!on) melody.clear();
@@ -164,7 +177,7 @@ let ratingTimer = null;
 
 /** Covers the start of the next song for a moment. */
 function showRating({ title, score, pitch, sung }) {
-  setText($('rating-score'), `${score}`);
+  setText($('rating-score'), `${score}%`);
   setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
   setText($('rating-detail'), `${title}: ${pitch}% in tune × ${sung}% sung`);
   document.body.classList.add('rated');
@@ -178,6 +191,10 @@ function onEvent(name, payload) {
   if (name === 'melody') {
     melody.add(payload);
     return makeRoom();
+  }
+  if (name === 'starting') {
+    startsAt = performance.now() + payload;
+    return countDown();
   }
   if (name === 'overlay') {
     document.body.dataset.corner = payload.corner;

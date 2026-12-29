@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod geometry;
+mod log;
 #[cfg(target_os = "macos")]
 mod mac_space;
 mod overlay;
@@ -16,7 +17,7 @@ use lytra_core::delay::Delayed;
 use lytra_core::estimate;
 use lytra_core::lrclib::LrclibClient;
 use lytra_core::session::Session;
-use lytra_core::{LyricsState, SourceEvent};
+use lytra_core::{LyricsState, NowPlaying, SourceEvent};
 use lytra_song_source::{SourceConfig, SourceHandle};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
@@ -96,6 +97,20 @@ fn snapshot(
     }
 }
 
+/// Only what changes, as players report every second.
+fn log_song(song: &NowPlaying) {
+    static LAST: Mutex<Option<(String, bool)>> = Mutex::new(None);
+    let now = (format!("{} by {}", song.title, song.artist), song.playing);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.as_ref() != Some(&now) {
+        log::line(&format!(
+            "song: {}, playing: {}, at {} of {} ms",
+            now.0, now.1, song.position_ms, song.duration_ms
+        ));
+        *last = Some(now);
+    }
+}
+
 fn start_playback(app: &AppHandle) {
     let lyrics_app = app.clone();
     let song_app = app.clone();
@@ -117,7 +132,17 @@ fn start_playback(app: &AppHandle) {
     let mac_adapter_dir = app.path().resource_dir().ok().map(|dir| dir.join("mac"));
     let source_app = app.clone();
     let handle = lytra_song_source::start(SourceConfig { mac_adapter_dir }, move |event| {
-        source_app.state::<Playback>().delayed.push(event);
+        if let SourceEvent::NowPlaying(song) = &event {
+            log_song(song);
+        }
+        let playback = source_app.state::<Playback>();
+        if let Some(ago) = playback.delayed.push(event) {
+            let delay = playback.delayed.delay();
+            log::line(&format!("song: skipped {} ms ago", ago.as_millis()));
+            vocals::skip(&source_app, ago);
+            singing::skip(&source_app, delay.saturating_sub(ago));
+            let _ = source_app.emit("starting", delay.as_millis() as u64);
+        }
     });
     let playback = app.state::<Playback>();
     *playback
@@ -157,7 +182,8 @@ fn main() {
     #[cfg(target_os = "macos")]
     let app = app.plugin(tauri_nspanel::init());
     app.setup(|app| {
-        // First, because the page asks for the current song as soon as it loads.
+        log::open(app.handle());
+        // Early, because the page asks for the current song as soon as it loads.
         start_playback(app.handle());
         let config = &app.config().app.windows[0];
         let window = WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;

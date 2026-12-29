@@ -131,6 +131,18 @@ func sampleRate(of device: AudioObjectID) throws -> Double {
     return rate
 }
 
+/// Whether any other app has its sound running. It may still be playing silence.
+func othersPlay() -> Bool {
+    var list = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
+    guard let own = try? ownProcess(), AudioObjectGetPropertyDataSize(system, &list, 0, nil, &size) == noErr else { return false }
+    var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(system, &list, 0, nil, &size, &processes) == noErr else { return false }
+    return processes.contains { process in
+        var running: UInt32 = 0, bytes = UInt32(4), where_ = address(kAudioProcessPropertyIsRunningOutput)
+        return process != own && AudioObjectGetPropertyData(process, &where_, 0, nil, &bytes, &running) == noErr && running != 0
+    }
+}
+
 /// Seconds on a clock that stands still while the Mac sleeps.
 func uptime() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
 
@@ -149,10 +161,14 @@ final class Live {
     private let heard = OSAllocatedUnfairLock(initialState: false)
     private let missed = OSAllocatedUnfairLock(initialState: 0)
     private let lastPlayed = OSAllocatedUnfairLock(initialState: uptime())
+    private let lastSound = OSAllocatedUnfairLock(initialState: uptime())
     private let slowest = OSAllocatedUnfairLock(initialState: 0.0)
 
     /// Where in the processed sound the output is, and when that is heard.
     private let heardAt = OSAllocatedUnfairLock<(index: Int, host: UInt64)?>(initialState: nil)
+    /// Processed sound before this is not played: the person skipped it.
+    private let playFrom = OSAllocatedUnfairLock(initialState: 0)
+    private var capturedNow: () -> Int = { 0 }
     private let firstSound = OSAllocatedUnfairLock<Int?>(initialState: nil)
     /// Gets each piece of processed sound, with where it starts in seconds: the
     /// voice that was removed and what is left, both as mono at 44.1 kHz.
@@ -170,12 +186,20 @@ final class Live {
     /// Where the first sound that is not silence will be heard.
     var firstSoundAt: Double? { firstSound.withLock { $0 }.map { Double($0) / rate } }
 
+    /// Leaves out all sound from before `ago` seconds that is not heard yet.
+    func skip(_ ago: Double) {
+        let from = capturedNow() - Int(ago * rate)
+        playFrom.withLock { $0 = max($0, from) }
+    }
+
     /// Whether anything but silence has arrived. Without permission macOS sends only zeros.
     var hasHeardSound: Bool { heard.withLock { $0 } }
     /// Samples that were not ready in time.
     var missedSamples: Int { missed.withLock { $0 } }
     /// Seconds since the output last asked for sound. It asks all the time, also in silence.
     var sinceLastPlayed: Double { uptime() - lastPlayed.withLock { $0 } }
+    /// Seconds since anything but silence arrived, or since the start.
+    var silentFor: Double { uptime() - lastSound.withLock { $0 } }
     /// The longest that a recent hop took the model, in seconds.
     var slowestHop: Double { slowest.withLock { $0 } }
 
@@ -233,8 +257,10 @@ final class Live {
         // from before the start by the lookahead.
         let early = Int(Double(Remover.lookahead + Remover.fade) / VoiceModel.sampleRate * rate)
         let behind = Int(delay * rate) - early
-        let sound = heard, gaps = missed, latest = lastPlayed, longest = slowest
+        let sound = heard, gaps = missed, latest = lastPlayed, arrived = lastSound, longest = slowest
         let second = Int(rate)
+        capturedNow = { captured.written + early }
+        let wantedFrom = playFrom
         let clock = heardAt, first = firstSound, listener = listener, outputRate = rate
 
         let thread = Thread { [stopping, done] in
@@ -297,14 +323,16 @@ final class Live {
             let frames = Int(tapped.mDataByteSize) / 8
             var loud = false
             let before = captured.written
+            let deaf = Deaf.now
             captured.write(frames) {
-                let pair = (from[$0 * 2], from[$0 * 2 + 1])
+                let pair = deaf ? (0, 0) : (from[$0 * 2], from[$0 * 2 + 1])
                 loud = loud || pair.0 != 0 || pair.1 != 0
                 return pair
             }
             if loud {
                 sound.withLock { $0 = true }
                 first.withLock { $0 = $0 ?? before + early }
+                arrived.withLock { $0 = uptime() }
             }
 
             for buffer in outputs { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
@@ -316,7 +344,9 @@ final class Live {
             if time.mFlags.contains(.hostTimeValid) { clock.withLock { $0 = (start, time.mHostTime) } }
             let late = start + frames - max(cleaned.written, start)
             if start >= 0, late > 0 { gaps.withLock { $0 += late } }
+            let skipTo = wantedFrom.withLock { $0 } - start
             cleaned.read(from: start, min(frames, Int(first.mDataByteSize) / (4 * channels))) { i, l, r in
+                if i < skipTo { return } // it is silent already
                 to[i * channels] = l
                 if channels > 1 { to[i * channels + 1] = r } else { other?[i] = r }
             }
@@ -361,6 +391,20 @@ enum Stall {
         over = true
         Thread.sleep(forTimeInterval: plan[1])
     }
+}
+
+/// For testing: LYTRA_VOCALS_DEAF=20 makes the capture go silent 20 seconds after
+/// the start, until it is made again. macOS does that by itself now and then.
+enum Deaf {
+    private static let at = ProcessInfo.processInfo.environment["LYTRA_VOCALS_DEAF"].flatMap { Double($0) }
+    private static let start = uptime()
+    private static let cured = OSAllocatedUnfairLock(initialState: false)
+
+    static var now: Bool {
+        guard let at else { return false }
+        return uptime() - start > at && !cured.withLock { $0 }
+    }
+    static func rebuilt() { if now { cured.withLock { $0 = true } } }
 }
 
 /// For testing: with LYTRA_VOCALS_TRACE set, reports how loud the sound is at each stage.
