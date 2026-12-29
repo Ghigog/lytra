@@ -104,8 +104,14 @@ def unpack(folder, log):
         whole = np.zeros(end - min(min(pieces), start), "<f4")
         for at, piece in pieces.items():
             whole[at - min(min(pieces), start) :][: len(piece)] = piece / 32768
-        whole[start - min(min(pieces), start) :].tofile(f"{folder}/{name}.f32")
-        print(f"{name}: {len(pieces)} pieces from {min(pieces)}, {len(whole) / 16000:.1f} s, loudest {np.abs(whole).max():.3f}")
+        whole = whole[start - min(min(pieces), start) :]
+        whole.tofile(f"{folder}/{name}.f32")
+        parts[name] = whole
+        print(f"{name}: {len(pieces)} pieces from {min(pieces)}, {len(whole) / 16000:.1f} s, loudest {np.abs(whole).max():.3f}")    size = min(len(parts["played"]), len(parts["sound"]))
+    played, sound = (np.fft.rfft(parts[name][:size], 2 * size) for name in ("played", "sound"))
+    late = np.fft.irfft(sound * played.conj())
+    late = int(np.argmax(np.abs(late)))
+    print(f"the microphone heard it {(late if late < size else late - 2 * size) / 16:.1f} ms late")
 
 
 if __name__ == "__main__":

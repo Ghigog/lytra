@@ -34,6 +34,10 @@ const LONGEST: usize = 500;
 const FAINT_DB: f32 = 35.0;
 /// Echo cancelling works in steps of 10 ms.
 const STEP: usize = RATE / 100;
+/// How many of them tell whether someone is singing.
+const PRESENT: usize = 100;
+/// Speakers alone leave about 50 dB less than was heard, and a singer about 8.
+const PRESENT_DB: f32 = -22.0;
 /// The canceller only finds an echo that comes after the sound. The two devices'
 /// times are not exact, so it hears what was played this many samples early.
 const LEAD: i64 = 6 * STEP as i64;
@@ -98,6 +102,10 @@ struct Singer {
     gain: f32,
     stream: PitchStream,
     canceller: AudioProcessing,
+    /// Leaves nothing of the speakers' sound, so what is left is a person.
+    strict: AudioProcessing,
+    /// Of each recent `STEP`, what was heard and what `strict` left of it.
+    energy: VecDeque<(f32, f32)>,
     /// Less than one `STEP`.
     waiting: Vec<f32>,
     /// Pitch of each frame, not a number where nobody sings.
@@ -221,37 +229,67 @@ impl Original {
     }
 }
 
+fn canceller(settings: EchoCanceller3Config) -> AudioProcessing {
+    let config = Config {
+        echo_canceller: Some(EchoCanceller::default()),
+        ..Default::default()
+    };
+    let mono = StreamConfig::new(RATE as u32, 1);
+    AudioProcessing::builder()
+        .echo_canceller3_config(settings)
+        .config(config)
+        .capture_config(mono)
+        .render_config(mono)
+        .build()
+}
+
+/// Made for calls, the canceller rather loses some of the voice than lets any
+/// echo through. Here a little echo does no harm, as finding the pitch copes
+/// with it, but a lost voice does.
+fn gentle() -> EchoCanceller3Config {
+    let mut gentle = EchoCanceller3Config::default();
+    gentle.ep_strength.default_gain = 0.1;
+    for tuning in [
+        &mut gentle.suppressor.normal_tuning,
+        &mut gentle.suppressor.nearend_tuning,
+    ] {
+        tuning.mask_lf.enr_transparent = 10.0;
+        tuning.mask_lf.enr_suppress = 20.0;
+        tuning.mask_hf.enr_transparent = 2.5;
+        tuning.mask_hf.enr_suppress = 5.0;
+    }
+    gentle
+}
+
+/// Takes what the speakers played out of what the microphone heard.
+fn cancel(canceller: &mut AudioProcessing, played: &[f32], heard: &[f32]) -> [f32; STEP] {
+    let mut ignored = [0.0; STEP];
+    let mut voice = [0.0; STEP];
+    let done = canceller
+        .process_render_f32(&[played], &mut [&mut ignored])
+        .and_then(|_| canceller.process_capture_f32(&[heard], &mut [&mut voice]));
+    if done.is_err() {
+        voice.copy_from_slice(heard);
+    }
+    voice
+}
+
 impl Singer {
+    /// Whether someone is there, and not only the speakers.
+    fn present(&self) -> bool {
+        let sum = |f: fn(&(f32, f32)) -> f32| self.energy.iter().map(f).sum::<f32>();
+        let db = 10.0 * (sum(|e| e.1) / sum(|e| e.0).max(1e-12)).max(1e-9).log10();
+        db > PRESENT_DB
+    }
+
     fn new(detector: &Arc<Detector>) -> Self {
-        let config = Config {
-            echo_canceller: Some(EchoCanceller::default()),
-            ..Default::default()
-        };
-        let mono = StreamConfig::new(RATE as u32, 1);
-        // Made for calls, the canceller rather loses some of the voice than
-        // lets any echo through. Here a little echo does no harm, as finding
-        // the pitch copes with it, but a lost voice does.
-        let mut gentle = EchoCanceller3Config::default();
-        gentle.ep_strength.default_gain = 0.1;
-        for tuning in [
-            &mut gentle.suppressor.normal_tuning,
-            &mut gentle.suppressor.nearend_tuning,
-        ] {
-            tuning.mask_lf.enr_transparent = 10.0;
-            tuning.mask_lf.enr_suppress = 20.0;
-            tuning.mask_hf.enr_transparent = 2.5;
-            tuning.mask_hf.enr_suppress = 5.0;
-        }
         Self {
             track: Track::default(),
             gain: 12.0,
             stream: PitchStream::new(detector.clone()),
-            canceller: AudioProcessing::builder()
-                .echo_canceller3_config(gentle)
-                .config(config)
-                .capture_config(mono)
-                .render_config(mono)
-                .build(),
+            canceller: canceller(gentle()),
+            strict: canceller(EchoCanceller3Config::default()),
+            energy: VecDeque::new(),
             waiting: Vec::new(),
             frames: Vec::new(),
             line: Line::new(2),
@@ -260,17 +298,12 @@ impl Singer {
 
     /// Takes what the speakers played out of what the microphone heard.
     fn cancel(&mut self, played: &[f32], heard: &[f32]) -> [f32; STEP] {
-        let mut ignored = [0.0; STEP];
-        let mut voice = [0.0; STEP];
-        let done = self
-            .canceller
-            .process_render_f32(&[played], &mut [&mut ignored])
-            .and_then(|_| {
-                self.canceller
-                    .process_capture_f32(&[heard], &mut [&mut voice])
-            });
-        if done.is_err() {
-            voice.copy_from_slice(heard);
+        let voice = cancel(&mut self.canceller, played, heard);
+        let certain = cancel(&mut self.strict, played, heard);
+        let energy = |sound: &[f32]| sound.iter().map(|v| v * v).sum::<f32>();
+        self.energy.push_back((energy(heard), energy(&certain)));
+        if self.energy.len() > PRESENT {
+            self.energy.pop_front();
         }
         voice
     }
@@ -382,10 +415,11 @@ impl Scorer {
             position += STEP as i64;
         }
         self.singer.waiting = rest.to_vec();
+        let present = self.singer.present();
         let frames = self.singer.stream.push(&voice);
         let pitches = frames
             .iter()
-            .map(|f| (f.confidence >= 0.5).then_some(f.pitch));
+            .map(|f| (present && f.confidence >= 0.5).then_some(f.pitch));
         self.melody.singer.extend(
             self.singer
                 .line
