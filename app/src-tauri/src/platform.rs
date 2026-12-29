@@ -96,7 +96,6 @@ mod imp {
             frame.size.width = next.width;
             frame.size.height = next.height;
             panel.as_panel().setFrame_display(frame, true);
-            mac_space::resized(panel.as_panel().windowNumber());
         }
         Ok(())
     }

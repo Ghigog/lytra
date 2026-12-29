@@ -51,7 +51,7 @@ thread_local! {
 /// Moves the window with this number into Lytra's own space, or puts it back
 /// there. Call on the main thread, once the window is on screen.
 pub fn keep(window_number: isize) {
-    if AWAY.get() || mode() == "off" {
+    if AWAY.get() {
         return;
     }
     OWN_SPACE.with(|own| {
@@ -61,15 +61,11 @@ pub fn keep(window_number: isize) {
     });
 }
 
-fn mode() -> String {
-    std::env::var("LYTRA_SPACE").unwrap_or_default()
-}
-
-/// Puts the window back on the desktops until `come_back`. In a space of its own
-/// macOS can go on showing the old size after a resize, with the new contents
-/// squeezed into it.
+/// Puts the window back on the desktops until `come_back`. Needed around every
+/// change of size: in a space of its own, macOS 26 goes on showing the old size,
+/// with the new contents squeezed into it. macOS 15 does not.
 pub fn leave(window_number: isize) {
-    if AWAY.get() || !mode().is_empty() {
+    if AWAY.get() {
         return;
     }
     OWN_SPACE.with(|own| {
@@ -78,18 +74,6 @@ pub fn leave(window_number: isize) {
             own.leave(window_number);
         }
     });
-}
-
-/// Trial: join the own space again after each step.
-pub fn resized(window_number: isize) {
-    if mode() == "rejoin" {
-        OWN_SPACE.with(|own| {
-            if let Some(Some(own)) = own.get() {
-                own.leave(window_number);
-                own.keep(window_number);
-            }
-        });
-    }
 }
 
 pub fn come_back(window_number: isize) {
