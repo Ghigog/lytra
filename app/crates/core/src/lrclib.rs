@@ -162,6 +162,11 @@ impl Record {
         let last = self.lines().map_or(0, |lines| last_line(&lines)) as f64 / 1000.0;
         within(duration, self.duration, tolerance)
             && duration.is_none_or(|duration| last <= duration + OVER_S)
+            && !self.hurried()
+    }
+
+    fn hurried(&self) -> bool {
+        self.lines().is_some_and(|lines| hurried(&lines))
     }
 
     /// The timed lines, if there are any.
@@ -398,14 +403,17 @@ impl<H: HttpClient> LrclibClient<H> {
     fn records(&self, song: &SongQuery) -> Vec<Record> {
         let duration = song.duration_ms as f64 / 1000.0;
         let distance = |record: &Record| (record.duration.unwrap_or(0.0) - duration).abs();
-        let Some(candidate) = names::candidates(&song.title, &song.artist)
-            .into_iter()
-            .find(|c| !c.guess && !c.artist.is_empty() && !c.title.is_empty())
-        else {
-            return Vec::new();
-        };
-        let mut records = self.search(&candidate).unwrap_or_default();
-        records.retain(|r| matches(&candidate, r));
+        let mut candidates = names::candidates(&song.title, &song.artist);
+        candidates.retain(|c| !c.artist.is_empty() && !c.title.is_empty());
+        let sure = candidates.iter().find(|c| !c.guess);
+        let guess = candidates.iter().find(|c| c.guess);
+        let mut records = Vec::new();
+        for candidate in sure.into_iter().chain(guess) {
+            if records.is_empty() {
+                records = self.search(candidate).unwrap_or_default();
+                records.retain(|r| matches(candidate, r) && !r.hurried());
+            }
+        }
         records.extend(self.uploads(song).unwrap_or_default());
         records.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         records
@@ -443,6 +451,24 @@ fn last_line(lines: &[LyricLine]) -> u64 {
     last.map_or(0, |line| line.start_ms)
 }
 
+/// Whether many lines go by faster than anyone sings. Whoever timed those stopped
+/// for a while, and then tapped through what was missed.
+fn hurried(lines: &[LyricLine]) -> bool {
+    const FASTEST: f64 = 8.0; // words in a second
+    let (mut all, mut fast) = (0, 0);
+    for (i, line) in lines.iter().enumerate() {
+        let words = line.text.split_whitespace().count();
+        // Translations have the time of their line.
+        let next = lines[i..].iter().find(|l| l.start_ms > line.start_ms);
+        if let (3.., Some(next)) = (words, next) {
+            all += 1;
+            let seconds = (next.start_ms - line.start_ms) as f64 / 1000.0;
+            fast += usize::from(words as f64 > FASTEST * seconds);
+        }
+    }
+    fast >= 4 && fast * 5 > all
+}
+
 /// Whether two records have the same times, give or take.
 fn same_times(a: &[LyricLine], b: &[LyricLine]) -> bool {
     let first = |lines: &[LyricLine]| {
@@ -472,7 +498,12 @@ impl<H: HttpClient> LyricsLookup for LrclibClient<H> {
 
     fn versions(&self, song: &SongQuery) -> Vec<Vec<LyricLine>> {
         let mut versions: Vec<Vec<LyricLine>> = Vec::new();
-        for lines in self.records(song).iter().filter_map(Record::lines) {
+        let records = self.records(song);
+        for lines in records
+            .iter()
+            .filter_map(Record::lines)
+            .filter(|l| !hurried(l))
+        {
             if versions.len() < MAX_VERSIONS && !versions.iter().any(|v| same_times(v, &lines)) {
                 versions.push(lines);
             }
@@ -714,6 +745,48 @@ mod tests {
         };
         assert_eq!(first(title), 10_000);
         assert_eq!(first("Glass Harbor"), 1000);
+    }
+
+    /// Seen with an upload of "I'm Hurting Inside".
+    #[test]
+    fn times_that_were_tapped_in_a_hurry_are_not_used() {
+        let steady: String = {
+            let line = |i: usize| {
+                let ms = 10_000 + i * 4000;
+                format!(
+                    "[00:{:02}.{:02}]paper boats on tin moon\n",
+                    ms / 1000 % 60,
+                    ms % 1000 / 10
+                )
+            };
+            (0..8).map(line).collect()
+        };
+        assert!(!hurried(&lrc::parse(&steady)));
+        let hurry: String = (0..8)
+            .map(|i| {
+                format!(
+                    "[00:{:02}.{:02}]paper boats on tin moon\n",
+                    10 + i / 2,
+                    i % 2 * 45
+                )
+            })
+            .collect();
+        assert!(hurried(&lrc::parse(&hurry)));
+        let c = client(move |path, _| match path {
+            "/api/get" => reply(200, record(60.0, Some(&hurry), None)),
+            _ => reply(
+                200,
+                json!([
+                    record(60.0, Some(&hurry), None),
+                    record(61.0, Some(SYNCED), None)
+                ]),
+            ),
+        });
+        let LyricsState::Synced { lines } = c.lookup(&song(60_000), &|| true) else {
+            panic!("timed lyrics are there");
+        };
+        assert_eq!(lines[0].start_ms, 1000);
+        assert_eq!(c.versions(&song(60_000)).len(), 1);
     }
 
     /// Seen with "Virtual Insanity": 241 seconds long, with the words of 341.

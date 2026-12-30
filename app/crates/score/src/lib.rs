@@ -667,6 +667,16 @@ mod tests {
     }
 
     #[test]
+    fn a_few_right_notes_are_no_high_score() {
+        let mut singer = sing(60, |p| p);
+        singer[12 * RATE..].fill(0.0);
+        let mut scorer = Scorer::default();
+        run(&mut scorer, &sing(60, |p| p), &singer);
+        let rating = scorer.rating().unwrap();
+        assert!(rating.pitch > 90 && rating.score < 45, "{rating:?}");
+    }
+
+    #[test]
     fn rewards_harmonies() {
         // The tune is in A minor. A third above: C E F G E A F C.
         let above = |p: f32| match p as i32 {

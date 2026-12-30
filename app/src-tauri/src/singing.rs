@@ -1,4 +1,4 @@
-//! The "Score my singing" menu item: compares what the microphone hears with
+//! Scores singing: compares what the microphone hears with
 //! the voice that vocal removal takes out, and tells the interface how it goes.
 
 use std::collections::VecDeque;
@@ -7,25 +7,18 @@ use std::time::{Duration, Instant};
 
 use lytra_core::{parts, LyricsState, NowPlaying, SourceEvent};
 use lytra_score::{Hint, Rating, Scorer};
-use lytra_vocals::{Sound, Vocals};
+use lytra_vocals::Sound;
 use serde::Serialize;
-use tauri::menu::{CheckMenuItem, MenuItem};
-use tauri::{App, AppHandle, Emitter, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{align, log, vocals};
+use crate::{align, karaoke, log};
 
-const HINT: &str = "Sing along and see how well you hit the notes";
 /// A song position that is this much further back than expected is a jump.
 const BACK_MS: u64 = 3000;
 /// A jump to the start from this close to the end is the song playing again.
 const NEAR_END_MS: u64 = 15_000;
 /// A rating for less of the song than this, in percent, would say little.
 const LEAST_SUNG: u8 = 15;
-
-pub struct Items {
-    pub switch: CheckMenuItem<Wry>,
-    pub status: MenuItem<Wry>,
-}
 
 /// Samples of the original to take in after each piece from the microphone, of
 /// 100 ms. All at once would hold up the singer's line for a quarter of a second.
@@ -200,75 +193,27 @@ impl Singing {
     }
 }
 
-pub fn menu_items(app: &App) -> tauri::Result<Items> {
-    Ok(Items {
-        switch: CheckMenuItem::with_id(
-            app,
-            "score",
-            "Score my singing (experimental)",
-            true,
-            false,
-            None::<&str>,
-        )?,
-        status: MenuItem::with_id(app, "score-status", HINT, false, None::<&str>)?,
-    })
-}
-
-pub fn toggle(app: &AppHandle) {
-    let on = app
-        .try_state::<Items>()
-        .is_some_and(|items| items.switch.is_checked().unwrap_or(false));
-    if on {
-        begin(app);
-    } else {
-        end(app);
-    }
-}
-
-/// Also turns on vocal removal, where the original singer's voice comes from.
 pub fn begin(app: &AppHandle) {
-    let Some(vocals) = app.try_state::<Vocals>() else {
-        return;
-    };
-    {
-        let mut state = app.state::<Singing>().inner().lock();
-        let mut scorer = Scorer::default();
-        scorer.only(state.view.parts.clone());
-        state.scorer = Some(scorer);
-        state.waiting.clear();
-        state.listening = false;
-        state.view.on = true;
-        let _ = app.emit("singing", &state.view);
-    }
-    show(app, true, "Getting ready…");
-    vocals.set_scoring(true);
-    vocals::start(app);
+    let mut state = app.state::<Singing>().inner().lock();
+    let mut scorer = Scorer::default();
+    scorer.only(state.view.parts.clone());
+    state.scorer = Some(scorer);
+    state.waiting.clear();
+    state.listening = false;
+    state.view.on = true;
+    let _ = app.emit("singing", &state.view);
 }
 
-/// Call on the main thread.
 pub fn end(app: &AppHandle) {
-    {
-        let mut state = app.state::<Singing>().inner().lock();
-        if state.scorer.take().is_none() {
-            return;
-        }
-        state.view = View {
-            parts: state.view.parts.take(),
-            ..View::default()
-        };
-        let _ = app.emit("singing", &state.view);
+    let mut state = app.state::<Singing>().inner().lock();
+    if state.scorer.take().is_none() {
+        return;
     }
-    if let Some(vocals) = app.try_state::<Vocals>() {
-        vocals.set_scoring(false);
-    }
-    show(app, false, HINT);
-}
-
-fn show(app: &AppHandle, on: bool, status: &str) {
-    if let Some(items) = app.try_state::<Items>() {
-        let _ = items.switch.set_checked(on);
-        let _ = items.status.set_text(status);
-    }
+    state.view = View {
+        parts: state.view.parts.take(),
+        ..View::default()
+    };
+    let _ = app.emit("singing", &state.view);
 }
 
 /// Follows the song, as it is heard.
@@ -335,7 +280,7 @@ pub fn hear(app: &AppHandle, sound: Sound) {
     if let Sound::Voice { ahead_ms, levels } = &sound {
         return align::hear(app, *ahead_ms, levels);
     }
-    let status = {
+    let message = {
         let mut state = app.state::<Singing>().inner().lock();
         let song_ms = state.song_ms();
         let paused = state.paused();
@@ -384,20 +329,23 @@ pub fn hear(app: &AppHandle, sound: Sound) {
                 }
                 return;
             }
-            Sound::Microphone { name } => format!("Listening with {name}"),
+            Sound::Microphone { name } => {
+                log::line(&format!("singing: Listening with {name}"));
+                None
+            }
             Sound::NoMicrophone { message } => {
                 state.listening = false;
-                message
+                log::line(&format!("singing: {message}"));
+                Some(message)
             }
             Sound::Voice { .. } => return, // see above
         }
     };
-    log::line(&format!("singing: {status}"));
     let handle = app.clone();
     // Not waited for: the main thread may itself be turning this off.
     let _ = app.run_on_main_thread(move || {
         if handle.state::<Singing>().inner().lock().scorer.is_some() {
-            show(&handle, true, &status);
+            karaoke::say(&handle, message);
         }
     });
 }

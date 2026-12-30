@@ -3,7 +3,7 @@
 import { sampleSong, sampleLines } from './sample.js';
 
 /**
- * `onEvent(name, payload)` receives 'song', 'lyrics', 'overlay', 'singing', 'melody', 'rating', 'stopping' and 'starting'.
+ * `onEvent(name, payload)` receives 'song', 'lyrics', 'overlay', 'singing', 'karaoke', 'melody', 'rating', 'stopping' and 'starting'.
  * Returns `invoke(command, args)`.
  */
 export async function connect(onEvent) {
@@ -48,14 +48,14 @@ export async function connect(onEvent) {
   };
 
   await Promise.all([
-    ...['song', 'lyrics', 'overlay', 'singing', 'melody', 'rating', 'stopping', 'starting'].map((name) =>
+    ...['song', 'lyrics', 'overlay', 'singing', 'karaoke', 'melody', 'rating', 'stopping', 'starting'].map((name) =>
       tauri.event.listen(name, (event) => receive(name, event.payload))),
     tauri.event.listen('sample', (event) => setSample(event.payload === true)),
   ]);
 
   // Anything that arrived as an event while we asked is newer than the snapshot.
   const snapshot = await invoke('snapshot');
-  for (const name of ['overlay', 'song', 'lyrics', 'singing']) {
+  for (const name of ['overlay', 'karaoke', 'song', 'lyrics', 'singing']) {
     if (snapshot?.[name] && !(name in real)) receive(name, snapshot[name]);
   }
   if (snapshot?.sample) setSample(true);

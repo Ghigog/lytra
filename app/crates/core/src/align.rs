@@ -17,7 +17,7 @@ pub const STEP_MS: u64 = 100;
 /// followed again.
 const WINDOW: usize = 1200;
 /// Less than this says little, and a few lines fit in many places.
-const LEAST: usize = 400;
+const LEAST: usize = 200;
 /// The largest shift.
 const FAR: i64 = 600;
 /// Shifts that are nearer to each other than this are the same.
@@ -42,9 +42,17 @@ const SINGS_WEIGHT: f32 = 0.1;
 /// How much likelier the best place must be than any other, and than the one
 /// that is shown. As logarithms.
 const SURE: f32 = 12.0;
+/// Near the start of a song, waiting to be that sure costs more than it helps:
+/// most of the time that wrong lyrics are shown goes by. This lasts for so many
+/// steps, or until the lyrics turned out to be right by this much.
+const SURE_EARLY: f32 = 8.0;
+const EARLY: usize = 900;
+const RIGHT: f32 = 5.0;
 /// The lyrics that are shown are mostly right, and otherwise not far off.
 const STAY: f32 = 5.0;
 const FARTHER: f32 = 0.005;
+/// Early on, small shifts are likelier: another intro, or a short scene.
+const FAR_EARLY: f32 = 3.0;
 /// Among places that are about as likely, the earlier in the list is taken.
 const ALIKE: f32 = 1.0;
 
@@ -55,6 +63,8 @@ pub struct Heard {
     levels: Vec<f32>,
     /// The latest value.
     end: usize,
+    /// Whether the lyrics were found to be right where they are.
+    right: bool,
     /// What the comparison before this one found.
     before: Option<Place>,
     /// The likeliest place in the last comparison, however sure. For the log.
@@ -159,6 +169,17 @@ impl Heard {
     fn compare(&mut self, versions: &[Vec<LyricLine>], shown: bool) -> Option<Place> {
         self.guess = None;
         let evidence = self.evidence()?;
+        let known = self.levels.iter().filter(|v| !v.is_nan()).count();
+        let early = !self.right && known < EARLY;
+        let far = |by: i64| {
+            let by = by.abs() as f32;
+            FARTHER * by
+                + if early {
+                    FAR_EARLY * (1.0 + by / 30.0).ln()
+                } else {
+                    0.0
+                }
+        };
         let spans: Vec<Vec<(i64, i64)>> = versions.iter().map(|v| steps(v)).collect();
         // For every version, how likely each shift is.
         let likely: Vec<Vec<f32>> = spans
@@ -169,7 +190,7 @@ impl Heard {
                 (-FAR..=FAR)
                     .map(|by| {
                         let bonus = if right(by) { STAY } else { 0.0 };
-                        evidence.of(spans, by) + bonus - FARTHER * by.abs() as f32
+                        evidence.of(spans, by) + bonus - far(by)
                     })
                     .collect()
             })
@@ -200,7 +221,9 @@ impl Heard {
             sure,
         };
         self.guess = Some(place);
-        (sure >= SURE && !stays).then_some(place)
+        self.right |= stays && sure >= RIGHT;
+        let enough = if early { SURE_EARLY } else { SURE };
+        (sure >= enough && !stays).then_some(place)
     }
 }
 

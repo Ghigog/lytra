@@ -2,6 +2,7 @@
 
 mod align;
 mod geometry;
+mod karaoke;
 mod log;
 #[cfg(target_os = "macos")]
 mod mac_space;
@@ -32,6 +33,7 @@ struct Snapshot {
     lyrics: LyricsState,
     overlay: OverlayState,
     singing: singing::View,
+    karaoke: karaoke::View,
     sample: bool,
 }
 
@@ -84,6 +86,7 @@ fn snapshot(
     sample: State<'_, Sample>,
     guess: State<'_, GuessWords>,
     singing: State<'_, singing::Singing>,
+    karaoke: State<'_, karaoke::Karaoke>,
 ) -> Snapshot {
     Snapshot {
         song: playback
@@ -94,6 +97,7 @@ fn snapshot(
         lyrics: guess.apply(playback.session.lyrics()),
         overlay: overlay.state(),
         singing: singing.view(),
+        karaoke: karaoke.view(),
         sample: sample.is_on(),
     }
 }
@@ -135,7 +139,11 @@ fn start_playback(app: &AppHandle) {
     });
     let mac_adapter_dir = app.path().resource_dir().ok().map(|dir| dir.join("mac"));
     let source_app = app.clone();
-    let handle = lytra_song_source::start(SourceConfig { mac_adapter_dir }, move |event| {
+    let config = SourceConfig {
+        mac_adapter_dir,
+        log: Some(log::line),
+    };
+    let handle = lytra_song_source::start(config, move |event| {
         if let SourceEvent::NowPlaying(song) = &event {
             log_song(song);
         }
@@ -186,6 +194,7 @@ fn main() {
         }))
         .manage(Overlay::default())
         .manage(singing::Singing::default())
+        .manage(karaoke::Karaoke::default())
         .manage(align::Align::default())
         .manage(GuessWords(AtomicBool::new(false)))
         .manage(Sample(AtomicBool::new(
@@ -202,6 +211,7 @@ fn main() {
             overlay::resize_end,
             overlay::page_size,
             singing::rate_song,
+            karaoke::toggle_karaoke,
         ]);
     #[cfg(target_os = "macos")]
     let app = app.plugin(tauri_nspanel::init());

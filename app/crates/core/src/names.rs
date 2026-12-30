@@ -163,7 +163,8 @@ struct Title {
 
 fn clean_title(title: &str) -> Title {
     let mut noise = false;
-    let mut text = title.trim().to_string();
+    // Some uploads have a wide gap where others have a dash.
+    let mut text = dashed(title.trim());
 
     if let Some(at) = text.find(['|', '｜']) {
         if !text[..at].trim().is_empty() {
@@ -213,6 +214,14 @@ fn clean_title(title: &str) -> Title {
     Title {
         title: text,
         had_video_noise: noise,
+    }
+}
+
+/// "Artist     Title" as "Artist - Title".
+fn dashed(title: &str) -> String {
+    match title.split_once("   ").map(|(l, r)| (l, r.trim_start())) {
+        Some((left, right)) if last_dash(left).is_none() => format!("{left} - {right}"),
+        _ => title.to_string(),
     }
 }
 
@@ -361,6 +370,18 @@ mod tests {
 
     fn s(a: &str, t: &str) -> (String, String) {
         (a.to_string(), t.to_string())
+    }
+
+    #[test]
+    fn a_wide_gap_is_a_dash() {
+        let found = candidates("Mira Vale     Glass Harbor", "someone123");
+        let split = found.iter().find(|c| c.guess).unwrap();
+        assert_eq!(
+            (&*split.artist, &*split.title),
+            ("Mira Vale", "Glass Harbor")
+        );
+        assert_eq!(dashed("A - B     C"), "A - B     C");
+        assert_eq!(dashed("Glass  Harbor"), "Glass  Harbor");
     }
 
     #[test]

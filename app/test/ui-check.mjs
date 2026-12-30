@@ -255,6 +255,32 @@ await check('an event without word timing highlights the line; nothing runs when
   await page.close();
 });
 
+await check('the karaoke button follows the handle, and says what it waits for', async () => {
+  const page = await open('', { tauri: true });
+  const button = page.locator('#karaoke'), note = page.locator('#karaoke-note');
+  assert.equal(await button.isVisible(), false);
+  const karaoke = (stage, more = {}) => emit(page, 'karaoke', { available: true, stage, percent: 0, message: null, ...more });
+  await karaoke('off');
+  assert.equal(await button.getAttribute('aria-pressed'), 'false');
+  const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
+  for (const [corner, x, y] of [['topLeft', 28, 0], ['topRight', 0, 28], ['bottomRight', -28, 0], ['bottomLeft', 0, -28]]) {
+    await emit(page, 'overlay', { corner, resizing: false });
+    const [handle, next] = [await box('#handle'), await box('#karaoke')];
+    assert.deepEqual([next.x - handle.x, next.y - handle.y, next.width], [x, y, 28], corner);
+  }
+  await button.click();
+  assert.ok(await page.evaluate(() => window.__calls.some(([command]) => command === 'toggle_karaoke')));
+  await karaoke('downloading', { percent: 45 });
+  assert.equal(await note.innerText(), 'Downloading, 45%');
+  assert.equal(await button.getAttribute('aria-pressed'), 'true');
+  await karaoke('on');
+  assert.equal(await note.isVisible(), false);
+  await karaoke('off', { message: 'Stopped' });
+  assert.equal(await note.innerText(), 'Stopped');
+  await karaoke('off');
+  assert.equal(await note.isVisible(), false);
+});
+
 await check('handle gestures call the right commands', async () => {
   const page = await open('', { tauri: true });
   const calls = () => page.evaluate(() => window.__calls.splice(0).map((c) => c[0]));

@@ -27,6 +27,7 @@ fn main() -> ExitCode {
     };
     let config = SourceConfig {
         mac_adapter_dir: args.next().map(PathBuf::from),
+        log: None,
     };
     let handle = start(config, |event| {
         if let Ok(json) = serde_json::to_string(&event) {

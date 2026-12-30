@@ -155,6 +155,7 @@ pub(crate) fn run(config: SourceConfig, stop: &Stop, output: &mut dyn FnMut(Sour
     let mut next_start = Instant::now();
     let mut next_poll = Instant::now();
     let mut tracker = Tracker::default();
+    let mut said = None;
 
     while !stop.is_set() {
         if adapter.is_none() && Instant::now() >= next_start {
@@ -192,7 +193,18 @@ pub(crate) fn run(config: SourceConfig, stop: &Stop, output: &mut dyn FnMut(Sour
                 .is_some_and(|running| running.started.elapsed() >= HEALTHY_RUN);
         match &adapter {
             Some(running) if running.has_data => {
-                report(running.state.sample(), &mut tracker, output);
+                let sample = running.state.sample();
+                if let (Some(log), Some(new)) = (config.log, &sample) {
+                    let place = (new.playing, new.position_ms, new.updated_at_ms);
+                    if said.replace(place) != Some(place) {
+                        let ago = new.updated_at_ms.map(|at| epoch_ms() - at);
+                        log(&format!(
+                            "player: at {:?} ms, {ago:?} ms ago, playing: {}",
+                            new.position_ms, new.playing
+                        ));
+                    }
+                }
+                report(sample, &mut tracker, output);
             }
             Some(running) if !broken && running.started.elapsed() >= SILENT_IS_IDLE => {
                 report(None, &mut tracker, output);
@@ -328,6 +340,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let config = SourceConfig {
                 mac_adapter_dir: Some(self.0.clone()),
+                log: None,
             };
             let handle = start_with(config, run, move |event| {
                 let _ = tx.send(event);

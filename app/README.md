@@ -26,6 +26,7 @@ App to interface, as Tauri events. Payloads are the JSON form of the types in `c
 | `lyrics` | `LyricsState` |
 | `overlay` | `{ "corner": "topLeft" \| "topRight" \| "bottomRight" \| "bottomLeft", "resizing": bool }` |
 | `singing` | `{ "on": bool, "score": number or null, "hint": "spotOn" \| "nice" \| "low" \| "high" \| "offTune" \| "quiet" or null }` |
+| `karaoke` | `{ "available": bool, "stage": "off" \| "downloading" \| "preparing" \| "waiting" \| "on", "percent": number, "message": string or null }` |
 | `rating` | `{ "title": string, "score", "pitch", "sung": 0 to 100 }`, near the end of a song, or when it is paused after the last words. It covers the lyrics until something plays |
 | `stopping` | none, when the player pauses or stops, which is heard after the delay |
 | `sample` | `true` or `false`: show the built-in sample song |
@@ -69,9 +70,12 @@ also over a full-screen app), lets clicks through, moves, resizes and sees a pla
 another record of the same recording, and otherwise only the line is highlighted. The menu can turn on guessing, which
 `core/src/estimate.rs` does.
 
-**Remove vocals.** Mac only, macOS 14.2 or later. The menu item starts `lytra-vocals`, which takes the sound of all other apps
+**Karaoke mode.** Mac only, macOS 14.2 or later. The microphone button in the window turns on both parts below, and always comes
+clockwise after the handle. `--karaoke` turns it on at once. `src-tauri/src/karaoke.rs` ties them together.
+
+**Removing the vocals.** This starts `lytra-vocals`, which takes the sound of all other apps
 through a Core Audio tap that also silences the original, removes the voice with Hybrid Transformer Demucs, and plays the rest.
-macOS asks for permission to record system audio. Start the app with `--remove-vocals` to turn it on at once.
+macOS asks for permission to record system audio.
 
 - What you hear is late by the time it takes to collect and process a piece of sound. The helper times the model at the start and
   picks the shortest pieces the Mac can keep up with. `core/src/delay.rs` holds song events back equally, so lyrics stay in time.
@@ -88,8 +92,7 @@ The `Vocal removal` workflow plays a test song on a Mac and measures how much vo
 swipes between them. Keep both steps, and the level of 99, when changing the window: `scripts/ci/swipe.swift` films a switch and
 fails if Lytra is missing from any frame. This uses private macOS functions, like the transparent window.
 
-**Score my singing.** Mac only, and turns on vocal removal, because the voice that is removed is the melody to follow. macOS asks for
-the microphone. Start the app with `--score` to turn it on at once.
+**Scoring the singing.** The voice that is removed is the melody to follow. macOS asks for the microphone.
 
 - `vocals/Scoring.swift` sends the app the removed voice, what is played instead, and what the microphone hears, on one timeline of
   what is *heard*, so the delay does not matter. It avoids Bluetooth microphones, which make macOS play in telephone quality.
@@ -110,7 +113,9 @@ the microphone. Start the app with `--score` to turn it on at once.
   and the line for now blurs into a musical note until 2 seconds before the singing goes on.
 - While the song is paused, the microphone is ignored and the pitch lines stand still.
 - `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
-- The score is how well the sung notes matched. What was not sung costs nothing; a rating only needs 15% of the song.
+- The score is how well the sung notes matched. Singing along for less than 60% of the time that the original
+  sings lowers it in proportion (`JOINED` in `rating.rs`; low, as over loud speakers a good part of a voice is not heard). A rating
+  needs 15% of the song.
 - `crates/score/src/harmony.rs` works out the song's key from the melody. A phrase that is sung a third above or below it, in that
   key, counts as in tune and adds 3 to the score, up to 15. These are harmonies that fit, not the ones on the record. Singing a
   whole song about three semitones off can pass for one in some phrases.

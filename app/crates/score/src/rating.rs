@@ -23,6 +23,9 @@ const BEST: f32 = 0.96;
 /// Singing this share of the notes counts as the whole song. Nobody sings every
 /// ad-lib, and echo cancelling swallows some notes.
 const WHOLE: f32 = 0.8;
+/// Singing along for this share of the time gets the whole score, less gets less.
+/// Low, as over loud speakers a good part of a voice is not heard.
+const JOINED: f32 = 0.6;
 /// Seconds of singing that a score needs.
 const ENOUGH: f32 = 6.0;
 /// What each phrase sung as a second voice adds to the score, and the most they add.
@@ -224,9 +227,9 @@ pub fn rate(sung_notes: &[Sung]) -> Option<Rating> {
     let sung = (share / WHOLE).min(1.0);
     let harmony = bonus(sung_notes);
     Some(Rating {
-        // Parts without singing cost nothing. Not everyone knows the whole song,
-        // and the melody may hold something that nobody sings.
-        score: (percent(pitch) + harmony).min(100),
+        // A few good notes in a whole song are no performance. Only the time in
+        // which the original sings counts, so an instrumental part costs nothing.
+        score: (percent(pitch * (share / JOINED).min(1.0)) + harmony).min(100),
         pitch: percent(pitch),
         sung: percent(sung),
         harmony,

@@ -144,7 +144,15 @@ body.melody #title { -webkit-line-clamp: 2; }
   color: var(--ink);
   --bead: #3567c4;
 }
-#singing[hidden] { display: none; }
+#singing[hidden], body.noted #singing { display: none; }
+#karaoke-note {
+  max-width: 16em;
+  margin-top: 5px;
+  font-size: clamp(11px, min(7.6vh, 1.8vw), 18px);
+  font-weight: 600;
+  line-height: 1.25;
+}
+#karaoke-note[hidden] { display: none; }
 #singing b {
   -webkit-text-stroke: 0;
   padding: 0 .55em;
@@ -356,6 +364,53 @@ body[data-corner="bottomRight"] #handle span { translate: -1px -2px; }
   mask: url(logo.png) center / 82% no-repeat;
 }
 #handle:hover span { transform: scale(1.04); }
+
+/* ---- the karaoke button, right after the handle, clockwise around the window ---- */
+#karaoke {
+  position: fixed;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+#karaoke[hidden] { display: none; }
+body[data-corner="topLeft"] #karaoke { top: 0; left: 28px; }
+body[data-corner="topRight"] #karaoke { top: 28px; right: 0; }
+body[data-corner="bottomRight"] #karaoke { bottom: 0; right: 28px; }
+body[data-corner="bottomLeft"] #karaoke { bottom: 28px; left: 0; }
+/* It must not cover the song's name. */
+body.can-sing[data-corner="topLeft"] #glass { padding-left: 58px; }
+#karaoke span {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background:
+    radial-gradient(70% 42% at 50% 16%, rgb(255 255 255 / .85) 20%, rgb(255 255 255 / 0) 100%),
+    radial-gradient(circle at 50% 95%, #b9c6d6, #7288a3 48%, #44566e);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .9), 0 0 0 1.5px rgb(6 30 70 / .35), 0 1.5px 2px rgb(6 30 70 / .45);
+  transition: transform .15s;
+}
+#karaoke i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #fff;
+  --mic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3' fill='%23000'/%3E%3Cpath d='M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3'/%3E%3C/svg%3E");
+  -webkit-mask: var(--mic) center / 68% no-repeat;
+  mask: var(--mic) center / 68% no-repeat;
+}
+#karaoke:hover span { transform: scale(1.06); }
+#karaoke[aria-pressed="true"] span {
+  background:
+    radial-gradient(70% 42% at 50% 16%, rgb(255 255 255 / .85) 20%, rgb(255 255 255 / 0) 100%),
+    radial-gradient(circle at 50% 95%, #ffb3dc, #d9439a 48%, #8c1f73);
+}
+#karaoke.busy span { animation: busy 1s ease-in-out infinite alternate; }
+@keyframes busy { to { opacity: .5; } }
 
 body.resizing #handle span {
   background:

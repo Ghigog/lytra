@@ -77,7 +77,7 @@ function fitSong() {
     range.selectNodeContents(node);
     for (const row of range.getClientRects()) widest = Math.max(widest, row.width);
   }
-  widest = Math.max(widest, $('singing').offsetWidth);
+  widest = Math.max(widest, $('singing').offsetWidth, $('karaoke-note').offsetWidth);
   meta.style.width = `${Math.min(room, Math.ceil(widest))}px`;
 }
 
@@ -165,6 +165,34 @@ const hints = {
   quiet: '',
 };
 
+/** Karaoke mode has its button, and says what it waits for or what went wrong. */
+let noteTimer = null;
+function showKaraoke({ available, stage, percent, message }) {
+  const button = $('karaoke');
+  const on = stage !== 'off';
+  button.hidden = $('help-karaoke').hidden = !available;
+  document.body.classList.toggle('can-sing', available);
+  button.setAttribute('aria-pressed', on);
+  button.classList.toggle('busy', ['downloading', 'preparing'].includes(stage));
+  const note = (text, after, until) => {
+    clearTimeout(noteTimer);
+    const show = (visible) => {
+      setText($('karaoke-note'), text);
+      $('karaoke-note').hidden = !visible;
+      document.body.classList.toggle('noted', visible && on);
+      fitSong();
+    };
+    show(Boolean(text) && !after);
+    if (after) noteTimer = setTimeout(show, after, true);
+    else if (until) noteTimer = setTimeout(show, until, false);
+  };
+  if (stage === 'downloading') note(`Downloading, ${percent}%`);
+  else if (stage === 'preparing') note('Getting ready…');
+  // Silence is normal for a moment, and also what a refused permission looks like.
+  else if (stage === 'waiting') note('No sound yet. If a song is playing, allow System Audio Recording for Lytra.', 6000);
+  else note(message ?? '', 0, 12000);
+}
+
 let lastScore = null; // of the song before, until this one has one
 function showSinging({ on, score, hint, parts: sung }) {
   parts = sung ?? null;
@@ -222,6 +250,7 @@ function hideRating() {
 function onEvent(name, payload) {
   if (name === 'singing') return showSinging(payload);
   if (name === 'rating') return showRating(payload);
+  if (name === 'karaoke') return showKaraoke(payload);
   if (name === 'melody') {
     melody.add(payload);
     return makeRoom();
@@ -291,6 +320,7 @@ showSinging({ on: false });
 function tellSize() {
   send('page_size', { width: innerWidth, height: innerHeight });
 }
+$('karaoke').addEventListener('click', () => send('toggle_karaoke'));
 setupHandle($('handle'), document.querySelectorAll('[data-edge]'), (command, args) => send(command, args));
 render();
 send = await connect(onEvent);

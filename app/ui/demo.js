@@ -112,6 +112,8 @@ export function startDemo(params, emit) {
       playing,
     };
 
+  const stage = params.get('karaoke') ?? (params.has('hint') ? 'on' : 'off');
+  emit('karaoke', { available: true, stage, percent: 45, message: params.get('note') });
   emit('overlay', { ...overlay });
   emit('song', song());
   emit('lyrics', state.lyrics);

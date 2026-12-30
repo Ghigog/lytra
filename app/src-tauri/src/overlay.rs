@@ -12,6 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewWindow};
 
 use crate::geometry::{resized, resting_place, takes_clicks, Corner, Edge, Rect};
+use crate::karaoke::Karaoke;
 use crate::platform;
 
 const CHECK_NEAR: Duration = Duration::from_millis(33);
@@ -245,6 +246,7 @@ fn check(app: &AppHandle) -> bool {
             rect.width,
             rect.height,
             inner.shown.corner,
+            app.state::<Karaoke>().view().available,
             inner.shown.resizing,
         );
     if inner.lets_clicks_through != Some(!clickable)
