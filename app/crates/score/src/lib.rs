@@ -34,6 +34,9 @@ const BREATH: usize = 10;
 const LONGEST: usize = 500;
 /// Sound that is this much quieter than the loud parts is what the vocal remover left over, or a backing voice.
 const FAINT_DB: f32 = 35.0;
+/// How sure it must be that somebody begins to sing, and goes on with the same note.
+const BEGINS: f32 = 0.5;
+const GOES_ON: f32 = 0.3;
 /// Echo cancelling works in steps of 10 ms.
 const STEP: usize = RATE / 100;
 /// How fast the sound changes between with and without the canceller, per sample.
@@ -306,6 +309,22 @@ impl Singer {
         }
     }
 
+    /// What was sung in these frames, of which the first is number `first`.
+    fn pitches(&self, first: usize, frames: &[Frame]) -> Vec<Option<f32>> {
+        let last = first.checked_sub(1).and_then(|n| self.frames.get(n));
+        let mut before = last.copied().filter(|p| !p.is_nan());
+        (first..)
+            .zip(frames)
+            .map(|(n, f)| {
+                let goes_on = before.is_some_and(|p| (p - f.pitch).abs() < 1.5);
+                let least = if goes_on { GOES_ON } else { BEGINS };
+                let there = f.confidence >= least && self.room.has_voice(n * HOP / STEP);
+                before = there.then_some(f.pitch);
+                before
+            })
+            .collect()
+    }
+
     /// The voice, with as little changed as possible.
     fn voice(&mut self, played: &[f32], heard: &[f32]) -> [f32; STEP] {
         let left = cancel(&mut self.canceller, played, heard);
@@ -438,13 +457,7 @@ impl Scorer {
         self.singer.waiting = rest.to_vec();
         let frames = self.singer.stream.push(&voice);
         let first = self.singer.frames.len();
-        let pitches: Vec<Option<f32>> = (first..)
-            .zip(&frames)
-            .map(|(n, f)| {
-                let there = f.confidence >= 0.5 && self.singer.room.has_voice(n * HOP / STEP);
-                there.then_some(f.pitch)
-            })
-            .collect();
+        let pitches = self.singer.pitches(first, &frames);
         let voiced = pitches.iter().flatten().count();
         self.singer.voiced.0 += voiced;
         self.singer.voiced.1 += if self.singer.clear > 0.5 { voiced } else { 0 };
@@ -457,6 +470,12 @@ impl Scorer {
         self.singer
             .frames
             .extend(pitches.iter().map(|p| p.unwrap_or(f32::NAN)));
+        let latest = self.singer.stream.latest();
+        let latest = self.singer.pitches(self.singer.frames.len(), &latest);
+        self.melody.soon = self
+            .singer
+            .line
+            .guess(self.singer.track.start(), latest.into_iter());
         self.collect(song_ms);
         self.hint()
     }

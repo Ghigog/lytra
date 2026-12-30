@@ -277,7 +277,9 @@ body[data-state="idle"] #help { display: flex; flex-direction: column; justify-c
 
 /* ---- the rating at the end of a song, and the wait for the sound ---- */
 
-body:is(.rated, .waiting) #stage > * { display: none; }
+/* The lyrics keep their place, as they are laid out by its size. */
+body:is(.rated, .waiting) #stage > :is(#lines, #plain) { opacity: 0; }
+body:is(.rated, .waiting) #stage > :is(#notice, #help) { display: none; }
 #stage > :is(#rating, #waiting) { align-items: center; gap: clamp(12px, 2.4vw, 28px); }
 body.rated:not(.waiting) #stage > #rating, body.waiting #stage > #waiting { display: flex; }
 :is(#rating, #waiting) > div { min-width: 0; }

@@ -171,7 +171,8 @@ function showSinging({ on, score, hint, parts: sung }) {
   const node = $('singing');
   node.hidden = !on;
   node.dataset.hint = hint ?? '';
-  if (score != null || !on) lastScore = null;
+  // The song before stays until there is something to say about this one.
+  if (score != null || !on || hints[hint]) lastScore = null;
   setText(node.firstElementChild, `${score ?? lastScore ?? '–'}%`);
   setText(node.lastElementChild, hints[hint] || (score != null ? '' : lastScore != null ? 'Last song' : 'Sing along'));
   fitSong();

@@ -97,9 +97,10 @@ the microphone. Start the app with `--score` to turn it on at once.
   (SwiftF0; `model/export.py` made the model file) and compares them note by note. Any octave is right, and being up to half a
   second late throughout costs nothing. A quarter of a semitone off gets full points, 1.1 semitones none.
 - While it is on, the sound waits another 2 seconds, so that the melody can be shown before it is heard (`melodyAhead` in
-  `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. The singer's line
-  ends half a second before now: by then the pitch is known, so it grows evenly and short consonants do not break it. The singer's own pitch is
-  known about 0.3 seconds late.
+  `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. Short consonants do not
+  break the singer's line, and octaves that were mistaken for a moment are put right in both. The octave in which the singer is shown
+  depends on how each stretch of singing begins, so the line does not follow the melody's leaps. The singer's own pitch is
+  first guessed about 0.1 seconds late (`soon`), and sure 0.2 seconds after that.
 - The microphone's sound is made louder and used as it is wherever the voice is far above the music. Only when the speakers can be
   heard next to it does the echo canceller's result count, as it takes parts of a voice that follows the song for an echo.
 - `crates/score/src/room.rs` tells a voice from the room and from music that reaches the microphone. It learns both from the

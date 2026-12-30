@@ -294,53 +294,81 @@ impl Detector {
 /// around sample `n * HOP`, and comes once the 176 ms after it are known.
 pub struct PitchStream {
     detector: Arc<Detector>,
-    /// Starts 1024 samples before frame `next - LEFT`.
+    /// Starts 1024 samples before frame `next - LEFT`, and `BEFORE` before that.
     waiting: Vec<f32>,
     /// How loud the loud parts lately were (their root mean square).
     loud: f32,
 }
 
+/// What `latest` needs besides, so that the newest frame is the last of a run.
+const BEFORE: usize = FRAMES * HOP;
+const NEEDED: usize = 2048 + (FRAMES - 1) * HOP;
+
 impl PitchStream {
     pub fn new(detector: Arc<Detector>) -> Self {
         Self {
             detector,
-            waiting: vec![0.0; 1024 + LEFT * HOP],
+            waiting: vec![0.0; BEFORE + 1024 + LEFT * HOP],
             loud: LOUD,
         }
     }
 
+    /// The frames of one run, and how loud its loudest part is.
+    fn run(&self, sound: &[f32], loud: impl Fn(f32) -> f32) -> (Vec<Frame>, f32) {
+        let loudest = sound
+            .chunks(HOP)
+            .map(|part| part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32)
+            .fold(0.0, f32::max)
+            .sqrt();
+        let silent = sound.iter().all(|v| v.abs() < SILENCE);
+        let loud = if silent { self.loud } else { loud(loudest) };
+        let found = if silent {
+            [(0.0, 0.0); FRAMES]
+        } else {
+            let even: Vec<f32> = sound.iter().map(|v| v * LOUD / loud).collect();
+            self.detector.run(&even)
+        };
+        let frames = found.iter().enumerate().map(|(t, &(pitch, confidence))| {
+            let around = &sound[1024 + t * HOP - HOP..1024 + t * HOP + HOP];
+            let silent = around[HOP..].iter().all(|v| v.abs() < SILENCE);
+            let power = around.iter().map(|v| v * v).sum::<f32>() / around.len() as f32;
+            Frame {
+                pitch,
+                confidence: if silent { 0.0 } else { confidence },
+                loudness_db: 10.0 * power.max(1e-14).log10(),
+            }
+        });
+        (frames.collect(), loud)
+    }
+
     pub fn push(&mut self, sound: &[f32]) -> Vec<Frame> {
         self.waiting.extend_from_slice(sound);
-        let needed = 2048 + (FRAMES - 1) * HOP;
         let mut frames = Vec::new();
-        while self.waiting.len() >= needed {
-            let found = if self.waiting[..needed].iter().all(|v| v.abs() < SILENCE) {
-                [(0.0, 0.0); FRAMES]
-            } else {
-                let loudest = self.waiting[..needed]
-                    .chunks(HOP)
-                    .map(|part| part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32)
-                    .fold(0.0, f32::max)
-                    .sqrt();
-                let fall = FALL_DB / 20.0 * (NEW * HOP) as f32 / RATE as f32;
-                self.loud = loudest.max(self.loud * 10f32.powf(-fall)).max(NOISE);
-                let gain = LOUD / self.loud;
-                let even: Vec<f32> = self.waiting[..needed].iter().map(|v| v * gain).collect();
-                self.detector.run(&even)
-            };
-            for (t, &(pitch, confidence)) in found.iter().enumerate().skip(LEFT).take(NEW) {
-                let around = &self.waiting[1024 + t * HOP - HOP..1024 + t * HOP + HOP];
-                let silent = around[HOP..].iter().all(|v| v.abs() < SILENCE);
-                let power = around.iter().map(|v| v * v).sum::<f32>() / around.len() as f32;
-                frames.push(Frame {
-                    pitch,
-                    confidence: if silent { 0.0 } else { confidence },
-                    loudness_db: 10.0 * power.max(1e-14).log10(),
-                });
-            }
+        while self.waiting.len() >= BEFORE + NEEDED {
+            let fall = FALL_DB / 20.0 * (NEW * HOP) as f32 / RATE as f32;
+            let least = (self.loud * 10f32.powf(-fall)).max(NOISE);
+            let sound = &self.waiting[BEFORE..BEFORE + NEEDED];
+            let (found, loud) = self.run(sound, |loudest| loudest.max(least));
+            self.loud = loud;
+            frames.extend(&found[LEFT..LEFT + NEW]);
             self.waiting.drain(..NEW * HOP);
         }
         frames
+    }
+
+    /// The frames after those that `push` returned, up to 64 ms ago. They are a
+    /// first guess, as what comes after them is not known yet.
+    pub fn latest(&self) -> Vec<Frame> {
+        let known = self.waiting.len() - BEFORE;
+        let count = (known.saturating_sub(2048) / HOP + 1).saturating_sub(LEFT);
+        if known < 2048 || count == 0 {
+            return Vec::new();
+        }
+        let end = BEFORE + 2048 + (LEFT + count - 1) * HOP;
+        let (mut found, _) = self.run(&self.waiting[end - NEEDED..end], |loudest| {
+            loudest.max(self.loud)
+        });
+        found.split_off(FRAMES - count)
     }
 }
 
@@ -373,6 +401,22 @@ mod tests {
                 assert!(frame.confidence > 0.5, "{hz}: {frame:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_latest_frames_follow_the_others() {
+        let mut stream = PitchStream::new(Arc::default());
+        let mut count = 0;
+        for piece in tone(220.0, 1.0).chunks(1600) {
+            count += stream.push(piece).len();
+        }
+        let latest = stream.latest();
+        // The last frame needs the 64 ms after it.
+        assert_eq!(count + latest.len(), (RATE - 1024) / HOP + 1);
+        // The very last one is the least sure.
+        let right = |f: &Frame| (f.pitch - 57.0).abs() < 0.3 && f.confidence > 0.5;
+        assert!(latest[..latest.len() - 1].iter().all(right));
+        assert!(PitchStream::new(Arc::default()).latest().is_empty());
     }
 
     #[test]

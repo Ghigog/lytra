@@ -21,6 +21,8 @@ pub struct Melody {
     /// and below are, once the song's key is known.
     pub harmony: Vec<Option<(f32, f32)>>,
     pub singer: Vec<Point>,
+    /// The singer after that, as a first guess that the next event replaces.
+    pub soon: Vec<Point>,
 }
 
 /// Turns frames into points, without the jumps that last a moment: clicks,
@@ -56,5 +58,20 @@ impl Line {
         }
         self.recent.drain(..points.len());
         points
+    }
+
+    /// What will follow what `push` returned, if these are the next pitches.
+    pub fn guess(&self, start: i64, pitches: impl Iterator<Item = Option<f32>>) -> Vec<Point> {
+        let all: Vec<Option<f32>> = self.recent.iter().copied().chain(pitches).collect();
+        (self.side..all.len())
+            .map(|i| {
+                let near = &all[i - self.side..(i + self.side + 1).min(all.len())];
+                let mut sung: Vec<f32> = near.iter().flatten().copied().collect();
+                sung.sort_unstable_by(f32::total_cmp);
+                let pitch = (sung.len() * 2 > near.len()).then(|| sung[sung.len() / 2]);
+                let at = (start + ((self.made + i) * HOP) as i64) as f64 / RATE as f64;
+                Point(at as f32, pitch)
+            })
+            .collect()
     }
 }
