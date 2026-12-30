@@ -23,6 +23,20 @@ export function lineIndexAt(lines, t) {
 /** Lines come this much early: they take a moment to move, and a singer to read them. */
 export const LEAD_MS = 350;
 
+/** Shorter gaps in the singing are for breathing. */
+const BREAK_MS = 5000;
+
+/** Whether `t` is in a long part without singing. `parts` is when somebody sings, or null if that is not known. */
+export function inBreak(parts, t) {
+  if (!parts) return false;
+  let from = 0;
+  for (const [start, end] of parts) {
+    if (t < start) return t >= from && start - from >= BREAK_MS;
+    from = end;
+  }
+  return t >= from;
+}
+
 /** When to show line `i`: a little early, but not before the last word of the one before is sung. */
 export function lineDue(lines, i) {
   const { startMs } = lines[i];

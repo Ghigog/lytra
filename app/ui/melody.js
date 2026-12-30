@@ -26,6 +26,8 @@ const FULL = 0.4, NONE = 1.1;
 const DARK = '#0b2545', FREE = '#e9f3fd', HARMONY = '#ffb3dc';
 /** Semitones off that still count for a second voice, and seconds of one before it shows. */
 const NEAR = 0.7, OTHER = 1.5, HELD = 0.8;
+/** Seconds in which the mark for now turns into a note for a break, and back. */
+const CALM = 0.35;
 /** Pictures per second. More would keep the Mac busy, which vocal removal needs. */
 const RATE = 30;
 /** The fewest semitones from top to bottom. */
@@ -74,8 +76,8 @@ export function tidy(points) {
   return points.map((point) => (moved.has(point) ? [point[0], point[1] + moved.get(point), ...point.slice(2)] : point));
 }
 
-/** `sings(ahead)` tells whether the song has words `ahead` seconds from now. */
-export function createMelody(canvas, sings = () => true) {
+/** `sings(ahead)` tells whether the song has words `ahead` seconds from now, and `rests(ahead)` whether it has a long break. */
+export function createMelody(canvas, sings = () => true, rests = () => false) {
   const context = canvas.getContext('2d');
   let found = []; // the original: [seconds, semitones or null, and how far away the voices above and below are]
   let original = []; // the same without mistaken octaves
@@ -85,6 +87,7 @@ export function createMelody(canvas, sings = () => true) {
   let start = null; // what performance.now() is at 0 seconds
   let timer = null;
   let paused = false;
+  let calm = 0; // how much of a break it is, 0 to 1
   let held = null; // where it stands still, in seconds
 
   // The scale fits the notes of the last minute and changes slowly, so that a
@@ -189,6 +192,50 @@ export function createMelody(canvas, sings = () => true) {
     });
   }
 
+  /** The mark for now: a line, or in a break a soft glow with a note in it. */
+  function mark(x, height, time) {
+    const sharp = 1 - calm;
+    context.globalAlpha = sharp;
+    for (const [style, wide] of [['rgb(11 37 69 / .7)', 4], ['#fff', 2]]) {
+      context.lineWidth = wide;
+      context.strokeStyle = style;
+      context.beginPath();
+      context.moveTo(x, 3);
+      context.lineTo(x, height - 3);
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+    if (!calm) return;
+    // WebKit has no blur for canvases, so this is the line blurred by hand.
+    context.save();
+    context.translate(x, height / 2);
+    context.scale(2 + height * 0.22 * calm, height / 2);
+    const glow = context.createRadialGradient(0, 0, 0, 0, 0, 1);
+    for (const [at, alpha] of [[0, 0.5], [0.4, 0.28], [1, 0]]) glow.addColorStop(at, `rgb(255 255 255 / ${alpha * calm})`);
+    context.fillStyle = glow;
+    context.fillRect(-1, -1, 2, 2);
+    context.restore();
+
+    context.save();
+    const size = height * 0.6 * (0.7 + 0.3 * calm);
+    context.translate(x, height / 2 + Math.sin(time * 2.4) * height * 0.04);
+    context.rotate(Math.sin(time * 1.2) * 0.1);
+    context.scale(size, size);
+    context.globalAlpha = calm;
+    const note = new Path2D();
+    note.ellipse(-0.12, 0.33, 0.19, 0.14, -0.35, 0, 7);
+    const stem = new Path2D('M.03 .3 V-.46 C.08 -.24 .34 -.2 .25 .1');
+    for (const [style, wide] of [[DARK, 3 / size], ['#fff', 0]]) {
+      context.strokeStyle = context.fillStyle = style;
+      context.lineWidth = 0.09 + wide;
+      context.stroke(stem);
+      context.lineWidth = wide;
+      if (wide) context.stroke(note);
+      context.fill(note);
+    }
+    context.restore();
+  }
+
   function draw() {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height || document.hidden) return;
@@ -237,17 +284,13 @@ export function createMelody(canvas, sings = () => true) {
     line(visible, thick, '#e9f3fd');
     line(visible.filter(([t]) => t <= now), thick, '#5fb8e6');
 
-    // The mark for now, with its outline all the way around.
-    for (const [style, wide] of [['rgb(11 37 69 / .7)', 4], ['#fff', 2]]) {
-      context.lineWidth = wide;
-      context.strokeStyle = style;
-      context.beginPath();
-      context.moveTo(x(now), 3);
-      context.lineTo(x(now), height - 3);
-      context.stroke();
-    }
+    // The line is back when the melody comes into view, which is the time to get ready.
+    const rest = rests(0) && rests(AHEAD);
+    calm = Math.min(1, Math.max(0, calm + (rest ? passed : -passed) / CALM));
+    mark(x(now), height, time);
 
-    const trail = sung.filter(([t]) => t <= now);
+    // In a break there is nothing to compare a voice with.
+    const trail = sung.filter(([t]) => t > now - BEHIND - 0.1 && t <= now && !rests(t - now));
     const newest = trail.at(-1);
     const left = newest && held === null ? 1 - (now - newest[0] - LATE) / WAIT : 0;
     if (left > 0) {
@@ -341,6 +384,7 @@ export function createMelody(canvas, sings = () => true) {
       clearInterval(timer);
       found = [], original = [], singer = [], sung = [], notes = [];
       start = scale = wanted = timer = held = dot = null;
+      calm = 0;
     },
   };
 }

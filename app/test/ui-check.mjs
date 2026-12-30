@@ -440,6 +440,26 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
   await page.waitForTimeout(100);
   assert.ok((await blue()) > 30);
+  // In a break the line for now becomes a note, and the voice is not drawn.
+  const middle = () => page.locator('#melody').evaluate((c) => {
+    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+    copy.drawImage(c, 0, 0);
+    const { data } = copy.getImageData(Math.floor(c.width / 2), 0, 1, c.height);
+    return Array.from({ length: c.height }, (_, y) => data[y * 4 + 3]).filter((v) => v > 240).length / c.height;
+  });
+  assert.ok((await middle()) > 0.7, `${await middle()}`);
+  const voice = points.map(([t]) => [t, 60]).filter(([t]) => t <= 10);
+  const during = async (parts) => {
+    await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts });
+    await emit(page, 'melody', { restart: true, now: 10, original: points.map(([t]) => [t, 60]), singer: voice });
+    await page.waitForTimeout(700);
+    return { line: (await middle()) > 0.7, voice: (await count(0x7d, 0xff, 0xb2)) + (await count(0xe9, 0xf3, 0xfd)) > 10 };
+  };
+  assert.deepEqual(await during([[0, 1000], [20000, 30000]]), { line: false, voice: false });
+  // The line is back shortly before the singing, and does not go for a short gap.
+  assert.deepEqual(await during([[0, 1000], [10500, 30000]]), { line: true, voice: false });
+  assert.deepEqual(await during([[0, 8500], [12000, 30000]]), { line: true, voice: true });
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
   // Skipping forgets the rest of the melody.
   await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
   await page.waitForTimeout(100);

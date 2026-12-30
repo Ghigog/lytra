@@ -1,5 +1,5 @@
 import { connect } from './bridge.js';
-import { createClock, lineDue, lineToShow } from './timeline.js';
+import { createClock, inBreak, lineDue, lineToShow } from './timeline.js';
 import { createLyricsView } from './lyrics-view.js';
 import { setupHandle } from './handle.js';
 import { createMelody } from './melody.js';
@@ -13,7 +13,7 @@ const melody = createMelody($('melody'), (ahead) => {
   if (lyrics.kind === 'loading') return false;
   const at = clock.position() + ahead * 1000;
   return !parts || parts.some(([from, to]) => at >= from && at < to);
-});
+}, (ahead) => lyrics.kind !== 'loading' && inBreak(parts, clock.position() + ahead * 1000));
 
 let song = { kind: 'idle' };
 let lyrics = { kind: 'none' };

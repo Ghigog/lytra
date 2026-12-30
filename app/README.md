@@ -106,7 +106,8 @@ the microphone. Start the app with `--score` to turn it on at once.
 - `crates/score/src/room.rs` tells a voice from the room and from music that reaches the microphone. It learns both from the
   quietest moments. It works best in a quiet room with headphones.
 - The melody shows and counts only where the song has words. `core/src/parts.rs` tells that from timed lyrics. Without them it
-  shows all the time.
+  shows all the time. In a break of 5 seconds or more (`inBreak` in `ui/timeline.js`) the singer's voice is not drawn or counted,
+  and the line for now blurs into a musical note until 2 seconds before the singing goes on.
 - While the song is paused, the microphone is ignored and the pitch lines stand still.
 - `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
 - The score is how well the sung notes matched. What was not sung costs nothing; a rating only needs 15% of the song.

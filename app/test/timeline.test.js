@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createClock, lineIndexAt, lineToShow, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
+import { createClock, inBreak, lineIndexAt, lineToShow, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
 
 const lines = [{ startMs: 1000 }, { startMs: 3000 }, { startMs: 7000 }];
 
@@ -96,4 +96,13 @@ test('pause, seek while paused, resume, new song, end of song', () => {
   assert.equal(clock.update(song(0, { title: 'c' })), 'new');
   t = 999999;
   assert.equal(clock.position(), 60000);
+});
+
+test('only long parts without singing are breaks', () => {
+  const parts = [[6000, 20000], [23000, 40000], [50000, 60000]];
+  const at = (...times) => times.map((t) => inBreak(parts, t));
+  assert.deepEqual(at(0, 5999, 6000, 21000, 39999, 40000, 49999, 50000, 60000), [true, true, false, false, false, true, true, false, true]);
+  assert.equal(inBreak([[3000, 9000]], 1000), false);
+  assert.equal(inBreak([], 1000), true);
+  assert.equal(inBreak(null, 1000), false);
 });
