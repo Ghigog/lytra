@@ -491,6 +491,21 @@ export function createMelody(canvas, sings = () => true, rests = () => false, pa
       held = null;
     },
 
+    /**
+     * The song's notes between `from` and `to`, as `{ from, to }`, all in seconds from now,
+     * and from when to when the song is known.
+     */
+    notes(from, to) {
+      if (start === null || !original.length) return { notes: [], knownFrom: Infinity, knownTo: -Infinity };
+      const now = held ?? performance.now() / 1000 - start;
+      const points = original.filter(([t]) => t >= now + from && t <= now + to);
+      return {
+        notes: notesOf(points).map((note) => ({ from: note.from - now, to: note.to - now })),
+        knownFrom: original[0][0] - now,
+        knownTo: original.at(-1)[0] - now,
+      };
+    },
+
     /** How much of the singing between `from` and `to`, in seconds from now, was on the note: 0 to 1, or null if there was too little. */
     sang(from, to) {
       if (start === null) return null;

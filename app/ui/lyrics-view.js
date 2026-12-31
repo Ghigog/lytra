@@ -44,8 +44,8 @@ export function createLyricsView(box) {
         }
         const word = el('span', 'word');
         word.dir = direction(segment.text, node.dir);
-        word.dataset.start = segment.startMs;
-        word.dataset.end = segment.endMs;
+        word.dataset.start = segment.startMs ?? '';
+        word.dataset.end = segment.endMs ?? '';
         const clip = el('span', 'clip');
         clip.setAttribute('aria-hidden', 'true');
         clip.append(el('span', 'ink', segment.text));
@@ -141,6 +141,7 @@ export function createLyricsView(box) {
     stopWords();
     const origin = performance.now() - position; // same time base as document.timeline
     for (const word of node.querySelectorAll('.word')) {
+      if (word.dataset.start === '') continue; // not timed yet
       const start = Number(word.dataset.start);
       const timing = {
         delay: start,
@@ -173,6 +174,18 @@ export function createLyricsView(box) {
       box.replaceChildren();
     },
 
+    /** Takes the times of the words again from the lines, which were moved or timed since they were drawn. */
+    retime() {
+      stops = new Map();
+      for (const [index, node] of nodes) {
+        const words = lines[index].words ?? [];
+        node.querySelectorAll('.word').forEach((word, i) => {
+          word.dataset.start = words[i]?.startMs ?? '';
+          word.dataset.end = words[i]?.endMs ?? '';
+        });
+      }
+    },
+
     /** Shows only the line that is sung and the one after it, from the top. */
     setFocus(on) {
       if (on === focus) return;
@@ -191,9 +204,13 @@ export function createLyricsView(box) {
         const words = [...node.querySelectorAll('.word')];
         const tops = new Set(words.map((word) => word.offsetTop));
         const rtl = node.dir === 'rtl';
-        const places = words.length && tops.size === 1 && !rtl
-          ? words.flatMap((word) => [[Number(word.dataset.start), node.offsetLeft + word.offsetLeft], [Number(word.dataset.end), node.offsetLeft + word.offsetLeft + word.offsetWidth]])
-          : null;
+        const timed = words.filter((word) => word.dataset.start !== '');
+        let places = null;
+        if (words.length && tops.size === 1 && !rtl) {
+          places = timed.flatMap((word) => [[Number(word.dataset.start), node.offsetLeft + word.offsetLeft], [Number(word.dataset.end), node.offsetLeft + word.offsetLeft + word.offsetWidth]]);
+          // Until its first word is timed, there is nowhere to draw a note.
+          if (!timed.length) places = [[lines[index].startMs, node.offsetLeft + words[0].offsetLeft]];
+        }
         stops.set(index, places);
       }
       return stops.get(index);

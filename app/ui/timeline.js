@@ -155,7 +155,8 @@ function limitOf(lines) {
 /** When the singing of line `i` ends, as far as the lyrics tell. */
 export function lineEnd(lines, i) {
   const line = lines[i];
-  const word = line.words?.at(-1);
+  // Words that were timed from the notes say nothing of the rest of the line.
+  const word = line.fitted ? null : line.words?.at(-1);
   if (word) return Math.max(word.endMs, line.startMs);
   return Math.min(lines[i + 1]?.startMs ?? Infinity, line.startMs + limitOf(lines));
 }
