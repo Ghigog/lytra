@@ -124,7 +124,7 @@ html, body {
 #melody {
   display: none;
   width: 100%;
-  height: calc(var(--title) * 2.6); /* two rows of the title, so that harmonies stand apart */
+  height: calc(var(--title) * 2.6);
   margin-top: 5px;
 }
 body.melody #melody { display: block; }
@@ -137,9 +137,12 @@ body.can-sing #song::before { content: ""; flex: 1 1 0; min-height: 15px; }
 body.can-sing #song::after { content: ""; flex: 1 1 0; }
 body.can-sing #meta { display: flex; flex-direction: column; max-width: 100%; min-height: 0; flex: 0 1 auto; }
 body.can-sing #meta > * { flex: none; }
-body.can-sing #melody { flex: 0 1 calc(var(--title) * 2.6); height: auto; min-height: calc(var(--title) * 1.9); }
+body.can-sing #melody { flex: 0 1 calc(var(--title) * 4.6); height: auto; min-height: calc(var(--title) * 1.9); }
 @media (max-height: 145px) {
-  body.can-sing:is(.melody, .noted) #title { -webkit-line-clamp: 1; }
+  body.can-sing.noted #title { -webkit-line-clamp: 1; }
+}
+@media (max-height: 210px) {
+  body.can-sing.melody #title { -webkit-line-clamp: 1; } /* the note names need the room */
 }
 
 /* how the singing goes: a small glass bead with the score, then a hint */

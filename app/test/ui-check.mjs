@@ -444,7 +444,7 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
       copy.drawImage(c, 0, 0);
       const { data } = copy.getImageData(0, 0, c.width, c.height);
       const filled = Array.from({ length: c.width }, (_, x) => Array.from({ length: c.height }, (_, y) => data[(y * c.width + x) * 4 + 3]).some((v) => v > 60));
-      const first = filled.indexOf(true), dot = Math.round(c.width / 2) - 4;
+      const first = filled.indexOf(true, 19), dot = Math.round(19 + (c.width - 19) / 2) - 4; // right of the note names
       const green = (x) => Array.from({ length: c.height }, (_, y) => (y * c.width + x) * 4).some((i) => data[i] === 0x7d && data[i + 1] === 0xff);
       return { broken: filled.slice(first, dot).filter((v) => !v).length, dot: green(dot) };
     });
@@ -471,7 +471,7 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   const middle = () => page.locator('#melody').evaluate((c) => {
     const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
     copy.drawImage(c, 0, 0);
-    const { data } = copy.getImageData(Math.floor(c.width / 2), 0, 1, c.height);
+    const { data } = copy.getImageData(Math.floor(19 + (c.width - 19) / 2), 0, 1, c.height);
     return Array.from({ length: c.height }, (_, y) => data[y * 4 + 3]).filter((v) => v > 240).length / c.height;
   });
   assert.ok((await middle()) > 0.7, `${await middle()}`);
@@ -493,7 +493,7 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   const ahead = await page.locator('#melody').evaluate((c) => {
     const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
     copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
-    const { data } = copy.getImageData(c.width / 2 + 10, 0, c.width / 2 - 10, c.height);
+    const { data } = copy.getImageData(c.width / 2 + 20, 0, c.width / 2 - 20, c.height);
     return data.some((v) => v);
   });
   assert.equal(ahead, false);

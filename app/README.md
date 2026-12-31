@@ -98,8 +98,8 @@ fails if Lytra is missing from any frame. This uses private macOS functions, lik
   second late throughout costs nothing. A quarter of a semitone off gets full points, 1.1 semitones none.
 - While it is on, the sound waits another 2 seconds, so that the melody can be shown before it is heard (`melodyAhead` in
   `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. Short consonants do not
-  break the singer's line, and octaves that were mistaken for a moment are put right in both. The octave in which the singer is shown
-  depends on how each stretch of singing begins, so the line does not follow the melody's leaps. The singer's own pitch is
+  break the singer's line, and octaves that were mistaken for a moment are put right in both. A stretch of singing is shown in
+  one octave from end to end, so that every step in it looks as large as it was. The singer's own pitch is
   first guessed about 0.1 seconds late (`soon`), and sure 0.2 seconds after that.
 - The microphone's sound is made louder and used as it is wherever the voice is far above the music. Only when the speakers can be
   heard next to it does the echo canceller's result count, as it takes parts of a voice that follows the song for an echo.
@@ -109,7 +109,8 @@ fails if Lytra is missing from any frame. This uses private macOS functions, lik
   shows all the time. In a break of 5 seconds or more (`inBreak` in `ui/timeline.js`) the singer's voice is not drawn or counted,
   and the line for now blurs into a musical note until 2 seconds before the singing goes on.
 - While the song is paused, the microphone is ignored and the pitch lines stand still.
-- `ui/melody.js` fits its scale to the last minute of melody, so that it stays steady.
+- The grid behind the lines names the notes on the left, first of all those that come in the next 2 seconds. A semitone always has the same
+  height, and the view moves up or down only when the melody would leave it. An arrow stands for a voice that is beyond it.
 - The score is how well the sung notes matched. Singing along for less than 60% of the time that the original
   sings lowers it in proportion (`JOINED` in `rating.rs`; low, as over loud speakers a good part of a voice is not heard). A rating
   needs 15% of the song.

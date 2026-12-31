@@ -1,28 +1,56 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tidy } from '../ui/melody.js';
+import { createMelody } from '../ui/melody.js';
 
-/** Points for [seconds, semitones] after each other. */
-const line = (...parts) => {
-  const points = [];
-  let t = 0;
-  for (const [seconds, pitch] of parts) for (const end = t + seconds; t < end - 1e-6; t += 0.016) points.push([t, pitch, 4, -3]);
-  return points;
-};
-const pitches = (points) => [...new Set(tidy(points).map((p) => p[1]))];
+/** Plays both lines and returns, for each moment, how high the dot is and the notes that are named, in pixels. */
+function play(original, singer, seconds) {
+  let time = 0, tick = null;
+  const real = { performance: globalThis.performance, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
+  const stub = { performance: { now: () => time }, setInterval: (f) => ((tick = f), 1), clearInterval() {}, document: { hidden: false }, devicePixelRatio: 1,
+    getComputedStyle: () => ({ fontFamily: 'x' }), Path2D: class { ellipse() {} } };
+  for (const [name, value] of Object.entries(stub)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  const names = new Map();
+  let dot = null;
+  const calls = { arc: (x, y) => (dot = y), fillText: (name, x, y) => names.set(name, y), createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
+  const context = new Proxy({}, { get: (t, k) => calls[k] ?? t[k] ?? (() => {}), set: (t, k, v) => ((t[k] = v), true) });
+  const melody = createMelody({ getContext: () => context, clientWidth: 300, clientHeight: 260 });
+  const looks = [];
+  try {
+    let sent = 0;
+    for (let i = 0; i <= seconds * 30; i++) {
+      const now = i / 30;
+      time = now * 1000;
+      const next = singer.filter(([t]) => t <= now).length;
+      melody.add({ restart: !i, now, original: i ? [] : original, singer: singer.slice(sent, next) });
+      sent = next;
+      dot = null;
+      names.clear();
+      tick();
+      looks.push({ now, dot, names: new Map(names) });
+    }
+  } finally {
+    Object.assign(globalThis, real);
+  }
+  return looks;
+}
+const line = (pitch, seconds) => Array.from({ length: seconds * 60 }, (_, i) => [i / 60, pitch(i / 60)]);
+const at = (looks, time) => looks.find(({ now }) => now >= time);
 
-test('a mistaken octave is put right', () => {
-  assert.deepEqual(pitches(line([1, 60], [0.4, 48], [1, 60])), [60]);
-  // Also if the note after it is another one, and at the end.
-  assert.deepEqual(pitches(line([1, 60], [0.4, 48], [1, 58])), [60, 58]);
-  assert.deepEqual(pitches(line([1, 60], [0.2, 72])), [60]);
-  assert.deepEqual(tidy(line([1, 60], [0.2, 72])).at(-1).slice(1), [60, 4, -3]);
+test('the dot goes up when the voice does, however far the melody is', () => {
+  const looks = play(line(() => 60, 8), line((t) => (t < 3 ? 60 : 65 + Math.min(2, t - 3) * 2), 6), 5.5);
+  const above = (time) => at(looks, time).names.get('C') - at(looks, time).dot;
+  assert.ok(above(5.4) > above(3.5) + 30 && above(3.5) > above(2.5) + 80, [2.5, 3.5, 5.4].map(above).join());
 });
 
-test('other leaps stay', () => {
-  for (const parts of [
-    [[1, 60], [0.4, 53], [1, 60]], // a fifth
-    [[1, 60], [2, 72], [1, 60]], // an octave that is held
-    [[1, 60], [0.5, null], [0.5, 48]], // after a breath
-  ]) assert.deepEqual(tidy(line(...parts)), line(...parts));
+test('the voice is on the line of the note that it sings', () => {
+  // An octave lower, and a wide leap in the melody after a narrow part.
+  const tune = (t) => (t < 4 ? 60 + 2 * (Math.floor(t) % 2) : 60 + 9 * (Math.floor(t) % 2));
+  const looks = play(line(tune, 10), line((t) => tune(t) - 12, 8), 7.9);
+  for (const [time, name] of [[2.8, 'C'], [3.8, 'D'], [4.8, 'C'], [5.8, 'A'], [6.8, 'C']]) {
+    const { dot, names } = at(looks, time);
+    assert.ok(Math.abs(dot - names.get(name)) < 4, `${name} at ${time}: ${dot}, ${JSON.stringify([...names])}`);
+  }
+  // A tone is as high before the leap as after it.
+  const { names } = at(looks, 6.8);
+  assert.ok(Math.abs((names.get('C') - names.get('A')) / 9 - (at(looks, 3.8).names.get('C') - at(looks, 3.8).names.get('D')) / 2) < 0.5);
 });
