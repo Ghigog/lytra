@@ -12,11 +12,9 @@ mod singing;
 mod tray;
 mod vocals;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lytra_core::delay::Delayed;
-use lytra_core::estimate;
 use lytra_core::lrclib::LrclibClient;
 use lytra_core::session::Session;
 use lytra_core::{LyricsState, NowPlaying, SourceEvent};
@@ -34,7 +32,6 @@ struct Snapshot {
     overlay: OverlayState,
     singing: singing::View,
     karaoke: karaoke::View,
-    sample: bool,
 }
 
 struct Playback {
@@ -45,46 +42,10 @@ struct Playback {
     source: Mutex<Option<SourceHandle>>,
 }
 
-/// Whether to guess word timing for songs that only have line timing.
-pub struct GuessWords(AtomicBool);
-
-impl GuessWords {
-    fn apply(&self, mut state: LyricsState) -> LyricsState {
-        if let (true, LyricsState::Synced { lines }) = (self.0.load(Ordering::Relaxed), &mut state)
-        {
-            estimate::fill_words(lines);
-        }
-        state
-    }
-}
-
-pub fn set_guess_words(app: &AppHandle, on: bool) {
-    let guess = app.state::<GuessWords>();
-    guess.0.store(on, Ordering::Relaxed);
-    let lyrics = app.state::<Playback>().session.lyrics();
-    let _ = app.emit("lyrics", guess.apply(lyrics));
-}
-
-/// Whether the built-in sample song is on. It shows word-by-word highlighting.
-pub struct Sample(AtomicBool);
-
-impl Sample {
-    pub fn is_on(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
-pub fn set_sample(app: &AppHandle, on: bool) {
-    app.state::<Sample>().0.store(on, Ordering::Relaxed);
-    let _ = app.emit("sample", on);
-}
-
 #[tauri::command]
 fn snapshot(
     playback: State<'_, Playback>,
     overlay: State<'_, Overlay>,
-    sample: State<'_, Sample>,
-    guess: State<'_, GuessWords>,
     singing: State<'_, singing::Singing>,
     karaoke: State<'_, karaoke::Karaoke>,
 ) -> Snapshot {
@@ -94,11 +55,10 @@ fn snapshot(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone(),
-        lyrics: guess.apply(playback.session.lyrics()),
+        lyrics: playback.session.lyrics(),
         overlay: overlay.state(),
         singing: singing.view(),
         karaoke: karaoke.view(),
-        sample: sample.is_on(),
     }
 }
 
@@ -122,10 +82,8 @@ fn start_playback(app: &AppHandle) {
     app.manage(Playback {
         song: Mutex::new(SourceEvent::Idle),
         session: Session::new(Arc::new(LrclibClient::new()), move |state| {
-            // Before any guesses at the words' times.
             singing::lyrics(&lyrics_app, &state);
             log::line(&align::describe(&state));
-            let state = lyrics_app.state::<GuessWords>().apply(state);
             let _ = lyrics_app.emit("lyrics", state);
         }),
         delayed: Delayed::new(move |event| {
@@ -196,10 +154,6 @@ fn main() {
         .manage(singing::Singing::default())
         .manage(karaoke::Karaoke::default())
         .manage(align::Align::default())
-        .manage(GuessWords(AtomicBool::new(false)))
-        .manage(Sample(AtomicBool::new(
-            std::env::args().any(|arg| arg == "--sample"),
-        )))
         .invoke_handler(tauri::generate_handler![
             snapshot,
             overlay::start_drag,

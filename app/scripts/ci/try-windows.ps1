@@ -84,7 +84,7 @@ Check 'sees a song another app is playing' ("$seen" -match '"title":"Glasshouse 
 $back = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; WindowState = 'Maximized'; BackColor = 'DarkRed' }
 $back.Show(); [Windows.Forms.Application]::DoEvents()
 $watch = [Diagnostics.Stopwatch]::StartNew()
-$lytra = Start-Process target\release\lytra.exe '--sample' -PassThru -RedirectStandardError "$Out\app.log"
+$lytra = Start-Process target\release\lytra.exe -PassThru -RedirectStandardError "$Out\app.log"
 # The first start on a new machine can be slow while WebView2 sets itself up.
 do {
   Start-Sleep -Milliseconds 250; [Windows.Forms.Application]::DoEvents()
@@ -143,7 +143,7 @@ Family | ForEach-Object { if ($before.ContainsKey([int] $_.Id)) {
 Check 'still running' (-not $lytra.HasExited)
 Stop-Process $lytra; Start-Sleep 3
 $watch.Restart()
-$again = Start-Process target\release\lytra.exe '--sample' -PassThru
+$again = Start-Process target\release\lytra.exe -PassThru
 do { Start-Sleep -Milliseconds 100 } while ([Win]::Find($again.Id) -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 60)
 'second start: {0:n1} s' -f $watch.Elapsed.TotalSeconds
 Check 'opens within 10 seconds the second time' ($watch.Elapsed.TotalSeconds -lt 10)

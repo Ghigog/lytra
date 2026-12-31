@@ -29,14 +29,13 @@ App to interface, as Tauri events. Payloads are the JSON form of the types in `c
 | `karaoke` | `{ "available": bool, "stage": "off" \| "downloading" \| "preparing" \| "waiting" \| "on", "percent": number, "message": string or null }` |
 | `rating` | `{ "title": string, "score", "pitch", "sung": 0 to 100 }`, near the end of a song, or when it is paused after the last words. It covers the lyrics until something plays |
 | `stopping` | none, when the player pauses or stops, which is heard after the delay |
-| `sample` | `true` or `false`: show the built-in sample song |
 
 Interface to app, as Tauri commands:
 
 | Command | Arguments | Does |
 | --- | --- | --- |
 | `rate_song` | none | Asks for the `rating` of the song so far |
-| `snapshot` | none | Returns `{ song, lyrics, overlay, singing, sample }`. Call once after listening to events. |
+| `snapshot` | none | Returns `{ song, lyrics, overlay, singing, karaoke }`. Call once after listening to events. |
 | `start_drag` | none | Moves the window with the pointer |
 | `toggle_resizing` | none | Turns edge resizing on or off |
 | `next_corner` | none | Moves the handle to the next corner, clockwise |
@@ -58,8 +57,7 @@ scripts/build-mac-vocals.sh             # on a Mac, and again after changing voc
 npx tauri build                         # the app, in target/release/bundle
 ```
 
-Open `ui/index.html` from a local web server to see the interface with sample data; `ui/demo.js` lists the options. Starting the
-app with `--sample` plays a built-in, invented song with word-by-word timing. The tray or menu bar menu can do this too.
+Open `ui/index.html` from a local web server to see the interface with sample data; `ui/demo.js` lists the options.
 
 The `Lytra app` workflow builds the app on Mac and Windows, opens it and checks that it is transparent, stays on top (on a Mac
 also over a full-screen app), lets clicks through, moves, resizes and sees a playing song. The scripts are in `scripts/ci`.
@@ -67,8 +65,7 @@ also over a full-screen app), lets clicks through, moves, resizes and sees a pla
 ## Karaoke (prototype)
 
 **Word timing.** LRCLIB returns it for many songs in its `lyricsfile` field. When a song has none, `core/src/lrclib.rs` looks for
-another record of the same recording, and otherwise only the line is highlighted. The menu can turn on guessing, which
-`core/src/estimate.rs` does.
+another record of the same recording, and otherwise only the line is highlighted.
 
 **Karaoke mode.** Mac only, macOS 14.2 or later. The microphone button in the window turns on both parts below, and always comes
 clockwise after the handle. `--karaoke` turns it on at once. `src-tauri/src/karaoke.rs` ties them together.
@@ -145,5 +142,4 @@ which songs played and how busy it was. It holds no sound.
 - The Mac app is not signed with an Apple developer account, so macOS warns about downloaded copies.
 - If a future macOS stops the Mac helper from seeing songs without an error, Lytra shows "nothing playing" and does not switch to
   asking Spotify and Music.
-- Guessed word timing is often off by a few tenths of a second.
 - Linux shows the window but has no song detection yet.

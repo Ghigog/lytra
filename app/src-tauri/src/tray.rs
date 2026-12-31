@@ -4,11 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem};
+use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager};
 
-use crate::{log, overlay, set_guess_words, set_sample, Sample};
+use crate::{log, overlay};
 
 /// The credits that the vocal model's licence asks for. Only the Mac app has them,
 /// as only it can download the model.
@@ -36,15 +36,6 @@ fn show_file(path: &Path) {
 }
 
 pub fn create(app: &App) -> tauri::Result<()> {
-    let sample_on = app.state::<Sample>().is_on();
-    let sample = CheckMenuItem::with_id(
-        app,
-        "sample",
-        "Play sample song",
-        true,
-        sample_on,
-        None::<&str>,
-    )?;
     let resize = MenuItem::with_id(app, "resize", "Resize window", true, None::<&str>)?;
     let corner = MenuItem::with_id(
         app,
@@ -54,19 +45,9 @@ pub fn create(app: &App) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let recenter = MenuItem::with_id(app, "place", "Bring window back", true, None::<&str>)?;
-    let guess = CheckMenuItem::with_id(
-        app,
-        "guess",
-        "Guess word timing when missing",
-        true,
-        false,
-        None::<&str>,
-    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Lytra", true, None::<&str>)?;
     let mut menu = MenuBuilder::new(app)
         .items(&[&resize, &corner, &recenter])
-        .separator()
-        .items(&[&guess, &sample])
         .separator();
     if credits(app.handle()).is_some() {
         menu = menu.text("credits", "Credits and licences");
@@ -76,9 +57,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id("lytra")
         .tooltip("Lytra")
         .menu(&menu)
-        .on_menu_event(move |app, event| match event.id().as_ref() {
-            "sample" => set_sample(app, sample.is_checked().unwrap_or(false)),
-            "guess" => set_guess_words(app, guess.is_checked().unwrap_or(false)),
+        .on_menu_event(|app, event| match event.id().as_ref() {
             "resize" => overlay::toggle(app),
             "corner" => overlay::move_handle(app),
             "place" => {

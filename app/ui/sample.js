@@ -1,5 +1,4 @@
-// The built-in word-by-word sample song, with invented lyrics. The app can turn
-// it on; the browser demo uses it too.
+// A word-by-word song with invented lyrics, for the browser demo and the tests.
 
 export const sampleSong = {
   title: 'Glasshouse Tide',

@@ -368,24 +368,13 @@ await check('edges resize only while resizing is on', async () => {
   await page.close();
 });
 
-await check('the app can turn the sample on and off; no other demo content in the app', async () => {
+await check('the app shows no demo content', async () => {
   requests.length = 0;
   const page = await open('?state=long&bg=white&t=5000', { tauri: true });
   assert.equal(await page.evaluate(() => document.body.dataset.state), 'idle');
   assert.equal(await page.evaluate(() => document.documentElement.dataset.demoBg), undefined);
   assert.ok(!requests.some((u) => u.endsWith('/demo.js')), 'demo.js was loaded');
-  const title = () => page.locator('#title').textContent();
-  await emit(page, 'song', song(100, { title: 'Real One' }));
-  await emit(page, 'lyrics', { kind: 'loading' });
-  await emit(page, 'sample', true);
-  await page.waitForTimeout(1300);
-  assert.equal(await title(), sampleSong.title);
-  assert.ok((await page.locator('.word').count()) > 0);
-  await emit(page, 'song', song(100, { title: 'Real Two' }));
-  assert.equal(await title(), sampleSong.title, 'real events must wait');
-  await emit(page, 'sample', false);
-  assert.equal(await title(), 'Real Two');
-  assert.equal(await page.evaluate(() => document.body.dataset.state), 'loading');
+  assert.ok(!requests.some((u) => u.endsWith('/sample.js')), 'sample.js was loaded');
   await page.close();
 });
 
