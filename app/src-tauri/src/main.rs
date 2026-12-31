@@ -189,6 +189,13 @@ fn main() {
     .build(tauri::generate_context!())
     .expect("Lytra could not start")
     .run(|app, event| {
+        // Opened again while it runs, which on the Mac starts no second one.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            if let Some(window) = app.get_webview_window("main") {
+                overlay::place(&window);
+            }
+        }
         if let RunEvent::Exit = event {
             vocals::stop(app);
             // Ends song detection and its helper process.

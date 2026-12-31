@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewWindow};
 
-use crate::geometry::{resized, resting_place, takes_clicks, Corner, Edge, Rect};
+use crate::geometry::{
+    in_reach, resized, resting_place, takes_clicks, Corner, Edge, Rect, HANDLE_SIZE,
+};
 use crate::karaoke::Karaoke;
 use crate::platform;
 
@@ -38,6 +40,8 @@ struct Inner {
     last_position: Option<(i32, i32)>,
     resize: Option<Resize>,
     page: Page,
+    reach_checked: Option<Instant>,
+    out_of_reach: bool,
 }
 
 /// A drag on an edge, or on the handle where Lytra moves its window itself.
@@ -167,6 +171,55 @@ pub fn place(window: &WebviewWindow) {
     };
 }
 
+/// How often to look whether the handle is still on a screen. It has to be missing
+/// twice in a row, as screens come and go for a moment when they change.
+const CHECK_REACH: Duration = Duration::from_secs(2);
+
+/// Whether the window's screen was unplugged, or it was left where the handle
+/// cannot be clicked.
+fn is_lost(window: &WebviewWindow, inner: &mut Inner, now: Instant) -> bool {
+    if inner.reach_checked.is_some_and(|at| now - at < CHECK_REACH) {
+        return false;
+    }
+    inner.reach_checked = Some(now);
+    let (Ok(position), Ok(size), Ok(scale), Ok(monitors)) = (
+        window.outer_position(),
+        window.inner_size(),
+        window.scale_factor(),
+        window.available_monitors(),
+    ) else {
+        return false;
+    };
+    // The Mac lays out its screens in logical pixels, Windows in physical ones.
+    let unit = |scale: f64| {
+        if cfg!(target_os = "macos") {
+            scale
+        } else {
+            1.0
+        }
+    };
+    let rect = |x: i32, y: i32, width: u32, height: u32, scale: f64| Rect {
+        x: f64::from(x) / unit(scale),
+        y: f64::from(y) / unit(scale),
+        width: f64::from(width) / unit(scale),
+        height: f64::from(height) / unit(scale),
+    };
+    let screens: Vec<Rect> = monitors
+        .iter()
+        .map(|m| {
+            let (at, size) = (m.position(), m.size());
+            rect(at.x, at.y, size.width, size.height, m.scale_factor())
+        })
+        .collect();
+    let own = rect(position.x, position.y, size.width, size.height, scale);
+    let handle = HANDLE_SIZE * scale / unit(scale);
+    // No screens at all: the lid is closed.
+    let lost = !screens.is_empty() && !in_reach(own, inner.shown.corner, handle, &screens);
+    let twice = lost && inner.out_of_reach;
+    inner.out_of_reach = lost && !twice;
+    twice
+}
+
 /// Runs for the life of the app.
 pub fn watch_cursor(app: AppHandle) {
     thread::Builder::new()
@@ -239,6 +292,12 @@ fn check(app: &AppHandle) -> bool {
         }
     }
     let busy = inner.moving_until.is_some() || inner.resize.is_some();
+    if !busy && is_lost(&window, &mut inner, now) {
+        drop(inner); // see above
+        crate::log::line("overlay: the handle was off every screen, bringing the window back");
+        place(&window);
+        return true;
+    }
     let clickable = busy
         || takes_clicks(
             x,

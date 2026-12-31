@@ -134,6 +134,9 @@ notices, the helper drops the sound that is still on its way, and the new song s
 The same goes for turning vocal removal on and for going on after a pause.
 A song that ends by itself is heard to the end.
 
+**Window.** It is resized and its handle moved with the handle itself. If the handle ends up off every screen, as when a display is
+unplugged, the window comes back to the main one within a few seconds. Opening Lytra again brings it back too.
+
 **Log.** "Show log file" in the menu opens it. On the Mac it is `~/Library/Logs/com.ghigog.lytra/lytra.log`. It says what Lytra did,
 which songs played, how each sung phrase was judged and how busy it was. It holds no sound.
 

@@ -90,6 +90,21 @@ pub fn takes_clicks(
         && (x < EDGE_SIZE || y < EDGE_SIZE || x >= width - EDGE_SIZE || y >= height - EDGE_SIZE)
 }
 
+/// Whether the handle, a square with sides of `size` in a corner of the window, can
+/// be clicked on one of the screens. Without it the window could not be moved back.
+pub fn in_reach(window: Rect, corner: Corner, size: f64, screens: &[Rect]) -> bool {
+    const ENOUGH: f64 = 4.0;
+    let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+    let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+    let x = window.x + if left { 0.0 } else { window.width - size };
+    let y = window.y + if top { 0.0 } else { window.height - size };
+    screens.iter().any(|screen| {
+        let across = (x + size).min(screen.x + screen.width) - x.max(screen.x);
+        let down = (y + size).min(screen.y + screen.height) - y.max(screen.y);
+        across >= ENOUGH && down >= ENOUGH
+    })
+}
+
 /// Where a window of this size goes: lower middle of `area`, but never above it.
 pub fn resting_place(area: Rect, width: f64, height: f64) -> (f64, f64) {
     const MARGIN: f64 = 24.0;
@@ -135,6 +150,32 @@ mod tests {
         width: 800.0,
         height: 180.0,
     };
+
+    #[test]
+    fn the_handle_must_be_on_a_screen() {
+        let screen = |x: f64| Rect {
+            x,
+            y: 0.0,
+            width: 1000.0,
+            height: 600.0,
+        };
+        let window = |x: f64, y: f64| Rect {
+            x,
+            y,
+            width: 400.0,
+            height: 100.0,
+        };
+        let reach = |at, corner| in_reach(at, corner, 28.0, &[screen(0.0), screen(1000.0)]);
+        assert!(reach(window(1500.0, 50.0), Corner::TopLeft));
+        assert!(
+            !reach(window(2100.0, 50.0), Corner::TopLeft),
+            "an unplugged screen"
+        );
+        assert!(!reach(window(-100.0, 50.0), Corner::TopLeft));
+        assert!(reach(window(-100.0, 50.0), Corner::TopRight));
+        assert!(!reach(window(100.0, 590.0), Corner::BottomLeft));
+        assert!(reach(window(-10.0, -10.0), Corner::TopLeft), "partly off");
+    }
 
     #[test]
     fn only_the_handle_takes_clicks() {

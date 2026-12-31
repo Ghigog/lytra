@@ -8,7 +8,7 @@ use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager};
 
-use crate::{log, overlay};
+use crate::log;
 
 /// The credits that the vocal model's licence asks for. Only the Mac app has them,
 /// as only it can download the model.
@@ -36,19 +36,8 @@ fn show_file(path: &Path) {
 }
 
 pub fn create(app: &App) -> tauri::Result<()> {
-    let resize = MenuItem::with_id(app, "resize", "Resize window", true, None::<&str>)?;
-    let corner = MenuItem::with_id(
-        app,
-        "corner",
-        "Move handle to next corner",
-        true,
-        None::<&str>,
-    )?;
-    let recenter = MenuItem::with_id(app, "place", "Bring window back", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Lytra", true, None::<&str>)?;
-    let mut menu = MenuBuilder::new(app)
-        .items(&[&resize, &corner, &recenter])
-        .separator();
+    let mut menu = MenuBuilder::new(app);
     if credits(app.handle()).is_some() {
         menu = menu.text("credits", "Credits and licences");
     }
@@ -58,13 +47,6 @@ pub fn create(app: &App) -> tauri::Result<()> {
         .tooltip("Lytra")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "resize" => overlay::toggle(app),
-            "corner" => overlay::move_handle(app),
-            "place" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    overlay::place(&window);
-                }
-            }
             "credits" => {
                 if let Some(path) = credits(app) {
                     // In the text editor, whatever opens .txt files otherwise.
