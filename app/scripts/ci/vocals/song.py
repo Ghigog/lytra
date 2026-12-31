@@ -1,4 +1,6 @@
 """Makes the test song and measures how much voice and music a recording holds."""
+import base64
+import json
 import sys
 import wave
 
@@ -77,7 +79,46 @@ def steady(path, allowed):
         sys.exit("FAIL: the sound stayed away")
 
 
+def singer(folder):
+    """The song three times over, as a score needs a while of singing, and the
+    voice in it as LYTRA_SINGER takes it: 16 kHz, 32-bit floats. Twice as loud,
+    as a singer is nearer to the microphone than the speakers are."""
+    write(f"{folder}/long-mix.wav", np.tile(read(f"{folder}/mix.wav"), 3))
+    voice = np.tile(read(f"{folder}/voice.wav"), 3)
+    size = len(voice) * 16000 // RATE
+    spectrum = np.fft.rfft(voice)[: size // 2 + 1]
+    (2 * np.fft.irfft(spectrum, size) * size / len(voice)).astype("<f4").tofile(f"{folder}/singer.f32")
+
+
+def unpack(folder, log):
+    """Puts the sound in the helper's reports into files for the scoring example."""
+    parts = {"voice": {}, "played": {}, "sound": {}}
+    for line in open(log):
+        if '"at"' in line:
+            report = json.loads(line)
+            for name in parts.keys() & report.keys():
+                parts[name][report["at"]] = np.frombuffer(base64.b64decode(report[name]), "<i2")
+    start = max(min(pieces) for pieces in parts.values())
+    for name, pieces in parts.items():
+        end = max(at + len(piece) for at, piece in pieces.items())
+        whole = np.zeros(end - min(min(pieces), start), "<f4")
+        for at, piece in pieces.items():
+            whole[at - min(min(pieces), start) :][: len(piece)] = piece / 32768
+        whole = whole[start - min(min(pieces), start) :]
+        whole.tofile(f"{folder}/{name}.f32")
+        parts[name] = whole
+        print(f"{name}: {len(pieces)} pieces from {min(pieces)}, {len(whole) / 16000:.1f} s, loudest {np.abs(whole).max():.3f}")
+    size = min(len(parts["played"]), len(parts["sound"]))
+    played, sound = (np.fft.rfft(parts[name][:size], 2 * size) for name in ("played", "sound"))
+    late = np.fft.irfft(sound * played.conj())
+    late = int(np.argmax(np.abs(late)))
+    print(f"the microphone heard it {(late if late < size else late - 2 * size) / 16:.1f} ms late")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] in ("singer", "unpack"):
+        {"singer": singer, "unpack": unpack}[sys.argv[1]](*sys.argv[2:])
+        sys.exit()
     if sys.argv[1] == "steady":
         steady(sys.argv[2], 16)
         sys.exit()

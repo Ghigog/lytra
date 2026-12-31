@@ -1,6 +1,7 @@
 // Lytra's helper for removing vocals. Reports what it does as JSON lines.
 //
 //   lytra-vocals <model.mlpackage>                  other apps' sound, until standard input closes
+//                                                   the lines "score on" and "score off" turn the microphone on and off
 //   lytra-vocals <model.mlpackage> <in> <out.wav>   a file, for testing
 import AVFoundation
 import CoreAudio
@@ -9,10 +10,16 @@ import os
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
-func report(_ values: [String: Any]) {
-    let data = try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
-    print(String(decoding: data, as: UTF8.self))
+private let reports = DispatchQueue(label: "lytra.vocals.reports")
+
+private func line(_ values: [String: Any]) -> String {
+    String(decoding: try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]), as: UTF8.self)
 }
+
+func report(_ values: [String: Any]) { reports.sync { print(line(values)) } }
+
+/// Like `report`, but never keeps the sound waiting for the reader. In the same order.
+func reportLater(_ values: @escaping () -> [String: Any]) { reports.async { print(line(values())) } }
 
 func fail(_ error: Error) -> Never {
     let message = (error as? Failure)?.description ?? error.localizedDescription
@@ -34,9 +41,13 @@ func measure(_ model: VoiceModel) throws -> Double {
 
 /// Short hops mean less delay, but each one must finish before the next is due.
 func hop(for modelTime: Double) throws -> Int {
-    let seconds = max(0.4, modelTime * 1.6)
-    let anySpeed = ProcessInfo.processInfo.environment["LYTRA_VOCALS_ANY_SPEED"] != nil // for testing
-    if seconds > (anySpeed ? 9 : 4) { throw Failure("This Mac is too slow to remove vocals while a song plays.") }
+    var seconds = max(0.4, modelTime * 1.6)
+    if ProcessInfo.processInfo.environment["LYTRA_VOCALS_ANY_SPEED"] != nil {
+        // For testing on slow Macs: starts anyway, but may have gaps. A hop has to fit in the model's window.
+        seconds = min(seconds, 7)
+    } else if seconds > 4 {
+        throw Failure("This Mac is too slow to remove vocals while a song plays.")
+    }
     return Int(seconds * VoiceModel.sampleRate)
 }
 
@@ -71,13 +82,26 @@ func convert(_ model: VoiceModel, _ source: URL, _ target: URL, _ hop: Int) thro
     try AVAudioFile(forWriting: target, settings: settings).write(from: output)
 }
 
+let scoring = Scoring()
+/// While scoring, the sound waits this much longer, in seconds, so that the
+/// singer sees 2 seconds of the melody before it is heard.
+let melodyAhead = 2.2
+let wantsScore = OSAllocatedUnfairLock(initialState: false)
 let arguments = CommandLine.arguments
 guard arguments.count == 2 || arguments.count == 4 else { fail(Failure("usage: lytra-vocals <model> [<in> <out>]")) }
 
 if arguments.count == 2 {
     // The app closes our input when it wants us to stop, and so does its death.
     Thread.detachNewThread {
-        while !FileHandle.standardInput.availableData.isEmpty {}
+        while let command = readLine() {
+            if command.hasPrefix("skip "), let ms = Double(command.dropFirst(5)) {
+                DispatchQueue.main.async { skip(ms / 1000) }
+                continue
+            }
+            let on = command == "score on"
+            wantsScore.withLock { $0 = on }
+            DispatchQueue.main.async { scoring.want(on) }
+        }
         exit(0)
     }
 }
@@ -114,21 +138,27 @@ let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .
 // few times with more room, then give up and leave the original playing.
 let tooSlow = Failure("This Mac could not keep up, so the original sound is back.")
 var live: Live?
+func skip(_ ago: Double) { live?.skip(ago) }
+var startedForScore = false
 var lastMissed = 0
 var reportedSound = false
 var starved: [(at: Double, samples: Int)] = []
 var recoveries: [Double] = []
 
 func start(modelTime: Double) {
+    scoring.follow(nil)
     if live?.close() == false { fail(tooSlow) }
     live = nil
+    startedForScore = wantsScore.withLock { $0 }
     do {
-        let next = try Live(model: model, hop: try hop(for: modelTime), modelTime: modelTime, failed: { fail($0) })
+        let next = try Live(model: model, hop: try hop(for: modelTime), modelTime: modelTime,
+                            ahead: startedForScore ? melodyAhead : 0, failed: { fail($0) })
         live = next
         lastMissed = 0
         starved = []
         reportedSound = false
         report(["state": "on", "delayMs": Int(next.delay * 1000)])
+        scoring.follow(next)
     } catch {
         fail(error)
     }
@@ -173,6 +203,7 @@ Thread.detachNewThread {
     fail(tooSlow)
 }
 
+var lastLoad = uptime()
 let timer = DispatchSource.makeTimerSource(queue: .main)
 timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
 timer.setEventHandler {
@@ -183,10 +214,21 @@ timer.setEventHandler {
         start(modelTime: modelTime)
         return
     }
+    if wantsScore.withLock({ $0 }) != startedForScore {
+        start(modelTime: modelTime) // with the other delay
+        return
+    }
+    scoring.checkMicrophone()
     if listenAgainIfDeaf(now) { return }
     if now.hasHeardSound, !reportedSound {
         reportedSound = true
         report(["state": "hearing"])
+    }
+    if uptime() - lastLoad > 30 {
+        lastLoad = uptime()
+        // For the log: how much time there is, and how much of it is needed.
+        report(["state": "load", "slowestMs": Int(now.slowestHop * 1000), "hopMs": Int(Double(try! hop(for: modelTime)) / 44.1),
+                "missed": now.missedSamples, "silentMs": Int(now.silentFor * 1000), "heat": ProcessInfo.processInfo.thermalState.rawValue])
     }
     let missed = now.missedSamples - lastMissed
     if missed > 0 {

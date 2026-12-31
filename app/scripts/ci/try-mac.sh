@@ -19,15 +19,23 @@ echo "== Song detection"
 "$out/publish" & publisher=$!
 sleep 3
 cargo run -q --locked -p lytra-song-source --example watch -- 8 "$PWD/$app/Resources/mac" | tee "$out/watch.log"
-kill $publisher
 check "sees a song another app is playing" grep -q '"title":"Glasshouse Tide"' "$out/watch.log"
 
 echo "== Window"
-"$app/MacOS/lytra" --sample > "$out/app.log" 2>&1 & lytra=$!
+"$app/MacOS/lytra" > "$out/app.log" 2>&1 & lytra=$!
 sleep 6
 screencapture -x "$out/desktop.png"
+# The first recording of the screen can fail on a new Mac, which says nothing about Lytra.
+swipe() {
+  "$out/swipe" $lytra "$out" | tee "$out/swipe.log" && return
+  if grep -q "FAIL the screen could be filmed" "$out/swipe.log"; then
+    echo "Filming again"
+    "$out/swipe" $lytra "$out" | tee "$out/swipe.log" && return
+  fi
+  failed=1
+}
 echo "== Switching desktops"
-"$out/swipe" $lytra "$out" | tee "$out/swipe.log" || failed=1
+swipe
 
 echo "== Clicks"
 # Fills the screen in its own full-screen space, clicks through Lytra, and
@@ -35,7 +43,7 @@ echo "== Clicks"
 "$out/backdrop" $lytra "$out" | tee "$out/backdrop.log" || failed=1
 
 echo "== Switching desktops after moving and resizing"
-"$out/swipe" $lytra "$out" | tee -a "$out/swipe.log" || failed=1
+swipe
 
 echo "== CPU over 20 seconds, in seconds used"
 usage() { ps -axo pid,cputime,rss,comm | grep -iE '[l]ytra|WebKit\.(WebContent|GPU|Networking)|/perl' || true; }
@@ -45,7 +53,7 @@ helper=$(pgrep -f "^/usr/bin/perl .*$app/Resources/mac/mediaremote-adapter.pl" |
 echo "helper: ${helper:-none}"
 kill -0 $lytra && check "still running" true
 # As in a crash or Force Quit, where Lytra cannot clean up.
-kill -9 $lytra; sleep 3
+kill -9 $lytra; kill $publisher; sleep 3
 if [ -n "$helper" ]; then check "helper ends with the app" bash -c "! kill -0 $helper 2>/dev/null"; fi
 cat "$out/app.log"
 rm -f "$out/swipe" "$out/backdrop" "$out/publish"

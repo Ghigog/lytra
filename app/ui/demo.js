@@ -50,6 +50,49 @@ const states = {
 
 const corners = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 
+/** ?melody shows the pitch line, with an invented tune and singer. */
+function showMelody(from, playing, emit) {
+  const tune = [0, 2, 4, 7, 5, 4, 2, 4, 7, 9, 7, 5, 4, 2, 0, -1, 0, 4, 5, 7, 9, 12, 9, 7];
+  const original = [], singer = [];
+  const harmony = [], scale = [0, 2, 4, 5, 7, 9, 11];
+  // The interval to the note two steps up or down the scale.
+  const third = (note, by) => {
+    const from = scale.indexOf(note % 12) + by;
+    return scale[(from + 7) % 7] + 12 * Math.floor(from / 7) - (note % 12);
+  };
+  let n = 0, pitch = 60, second = 0;
+  for (const line of sampleLines) {
+    for (const word of line.words) {
+      const to = 60 + tune[n % tune.length];
+      const off = [0.1, -0.2, 0, 0.15, -1.1, -0.2, 0.1, 0, 0.2, -2.4, -0.3, 0][n % 12];
+      const voices = [third(to, 2), third(to, -2)];
+      // One line is sung as the voice above.
+      second = line === sampleLines[3] ? voices[0] : 0;
+      for (let t = word.startMs / 1000; t < word.endMs / 1000 + 0.05; t += 0.032) {
+        pitch += (to - pitch) * 0.35;
+        original.push([t, pitch + 0.08 * Math.sin(t * 34)]);
+        harmony.push(voices);
+        singer.push([t, pitch + (second || off) + 0.1 * Math.sin(t * 29 + 1)]);
+      }
+      n++;
+    }
+    original.push([original.at(-1)[0] + 0.01, null]);
+    harmony.push(null);
+    singer.push([singer.at(-1)[0] + 0.01, null]);
+  }
+  const started = performance.now();
+  let sent = 0;
+  const tell = () => {
+    const now = from + (playing ? (performance.now() - started) / 1000 : 0);
+    const next = singer.findIndex(([t]) => t > now - (playing ? 0.25 : 0));
+    emit('melody', { restart: !sent, now, original: sent ? [] : original, harmony: sent ? [] : harmony, singer: singer.slice(sent, next) });
+    sent = next;
+  };
+  tell();
+  tell();
+  if (playing) setInterval(tell, 100);
+}
+
 export function startDemo(params, emit) {
   const state = states[params.get('state')] ?? states.words;
   const meta = { ...sampleSong, ...state.meta };
@@ -69,9 +112,17 @@ export function startDemo(params, emit) {
       playing,
     };
 
+  const stage = params.get('karaoke') ?? (params.has('hint') ? 'on' : 'off');
+  emit('karaoke', { available: true, stage, percent: 45, message: params.get('note') });
   emit('overlay', { ...overlay });
   emit('song', song());
   emit('lyrics', state.lyrics);
+  // ?hint=low&score=72 shows scoring, ?rating=86 the end of a song, ?paused&wait=5000 the wait for the sound.
+  const score = params.has('score') ? Number(params.get('score')) : null;
+  if (params.has('hint')) emit('singing', { on: true, score, hint: params.get('hint') || null });
+  if (params.has('melody')) showMelody(from / 1000, playing, emit);
+  if (params.has('wait')) emit('starting', Number(params.get('wait')));
+  if (params.has('rating')) emit('rating', { title: meta.title, score: Number(params.get('rating')), pitch: 91, sung: 94 });
   if (playing && !state.song) setInterval(() => emit('song', song()), 2000);
 
   return async (command) => {

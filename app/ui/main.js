@@ -1,11 +1,19 @@
 import { connect } from './bridge.js';
-import { createClock, lineIndexAt } from './timeline.js';
+import { createClock, inBreak, lineDue, lineToShow } from './timeline.js';
 import { createLyricsView } from './lyrics-view.js';
 import { setupHandle } from './handle.js';
+import { createMelody } from './melody.js';
 
 const $ = (id) => document.getElementById(id);
 const clock = createClock();
 const view = createLyricsView($('lines'));
+/** When the song has words, as start and end in milliseconds, or null if that is not known. */
+let parts = null;
+const melody = createMelody($('melody'), (ahead) => {
+  if (lyrics.kind === 'loading') return false;
+  const at = clock.position() + ahead * 1000;
+  return !parts || parts.some(([from, to]) => at >= from && at < to);
+}, (ahead) => lyrics.kind !== 'loading' && inBreak(parts, clock.position() + ahead * 1000));
 
 let song = { kind: 'idle' };
 let lyrics = { kind: 'none' };
@@ -13,6 +21,20 @@ let lyricsKey = '';
 let mode = '';
 let timer = null;
 let shown = -1; // the current line on screen
+
+/** After a skip or a pause the sound takes a few seconds, so count down in place of the lyrics. */
+let startsAt = 0;
+let startTimer = null;
+function starting() {
+  const seconds = Math.ceil((startsAt - performance.now()) / 1000);
+  return song.kind === 'nowPlaying' && seconds > 0 && !song.playing ? String(seconds) : '';
+}
+function countDown() {
+  clearTimeout(startTimer);
+  render();
+  // Also while it still plays: a pause may be on its way to the ears.
+  if (startsAt > performance.now()) startTimer = setTimeout(countDown, ((startsAt - performance.now()) % 1000) + 20);
+}
 
 const modeOf = () => {
   if (song.kind === 'unavailable') return 'unavailable';
@@ -44,6 +66,10 @@ const setText = (node, text) => {
 function fitSong() {
   const meta = $('meta');
   meta.style.width = '';
+  if (document.body.classList.contains('melody')) {
+    meta.style.width = '100vw'; // the grid allows less
+    return;
+  }
   const room = meta.getBoundingClientRect().width;
   const range = document.createRange();
   let widest = 0;
@@ -51,6 +77,7 @@ function fitSong() {
     range.selectNodeContents(node);
     for (const row of range.getClientRects()) widest = Math.max(widest, row.width);
   }
+  widest = Math.max(widest, $('singing').offsetWidth, $('karaoke-note').offsetWidth);
   meta.style.width = `${Math.min(room, Math.ceil(widest))}px`;
 }
 
@@ -66,6 +93,10 @@ function render(retime = false, moved = retime) {
   setText($('artist'), playingSong ? song.artist : mode === 'idle' ? 'Play a song to start' : '');
   if (named !== $('title').textContent + '\n' + $('artist').textContent) fitSong();
   $('title').title = playingSong ? song.title : '';
+
+  const wait = starting();
+  document.body.classList.toggle('waiting', !!wait);
+  if (wait) setText($('waiting-seconds'), wait);
 
   if (notices[mode]) {
     const [head, detail] = notices[mode]();
@@ -95,12 +126,11 @@ function tick(retime = false, moved = false) {
   const position = clock.position();
   let wait = null;
   if (mode === 'synced') {
-    const index = lineIndexAt(lyrics.lines, position);
+    const index = lineToShow(lyrics.lines, position);
     // A small correction just after a line change does not go back a line.
     if (moved || index > shown) shown = index;
     view.show(shown, position, clock.playing, retime);
-    const next = lyrics.lines[shown + 1]?.startMs ?? null;
-    if (next !== null) wait = Math.max(4, next - position);
+    if (shown + 1 < lyrics.lines.length) wait = Math.max(4, lineDue(lyrics.lines, shown + 1) - position);
   } else if (mode === 'plain') {
     scrollPlain(position);
     wait = 2000;
@@ -124,7 +154,116 @@ function scrollPlain(position) {
   if (text.style.transition) text.offsetHeight, (text.style.transition = '');
 }
 
+const hints = {
+  spotOn: 'Spot on',
+  nice: 'Nice',
+  low: 'A bit low ↓',
+  high: 'A bit high ↑',
+  offTune: 'Off the tune',
+  harmony: '+3% harmony',
+  moreHarmony: 'In harmony',
+  quiet: '',
+};
+
+/** Karaoke mode has its button, and says what it waits for or what went wrong. */
+let noteTimer = null;
+function showKaraoke({ available, stage, percent, message }) {
+  const button = $('karaoke');
+  const on = stage !== 'off';
+  button.hidden = $('help-karaoke').hidden = !available;
+  document.body.classList.toggle('can-sing', available);
+  button.setAttribute('aria-pressed', on);
+  button.classList.toggle('busy', ['downloading', 'preparing'].includes(stage));
+  const note = (text, after, until) => {
+    clearTimeout(noteTimer);
+    const show = (visible) => {
+      setText($('karaoke-note'), text);
+      $('karaoke-note').hidden = !visible;
+      document.body.classList.toggle('noted', visible && on);
+      fitSong();
+    };
+    show(Boolean(text) && !after);
+    if (after) noteTimer = setTimeout(show, after, true);
+    else if (until) noteTimer = setTimeout(show, until, false);
+  };
+  if (stage === 'downloading') note(`Downloading, ${percent}%`);
+  else if (stage === 'preparing') note('Getting ready…');
+  // Silence is normal for a moment, and also what a refused permission looks like.
+  else if (stage === 'waiting') note('No sound yet. If a song is playing, allow System Audio Recording for Lytra.', 6000);
+  else note(message ?? '', 0, 12000);
+}
+
+let lastScore = null; // of the song before, until this one has one
+function showSinging({ on, score, hint, parts: sung }) {
+  parts = sung ?? null;
+  const node = $('singing');
+  node.hidden = !on;
+  node.dataset.hint = hint ?? '';
+  // The song before stays until there is something to say about this one.
+  if (score != null || !on || hints[hint]) lastScore = null;
+  setText(node.firstElementChild, `${score ?? lastScore ?? '–'}%`);
+  setText(node.lastElementChild, hints[hint] || (score != null ? '' : lastScore != null ? 'Last song' : 'Sing along'));
+  fitSong();
+  if (!on) melody.clear();
+  makeRoom();
+}
+
+/** The melody appears once there is one to follow, as wide as the song's part can be. */
+function makeRoom() {
+  const wanted = !$('singing').hidden && melody.running;
+  if (wanted === document.body.classList.contains('melody')) return;
+  document.body.classList.toggle('melody', wanted);
+  fitSong();
+}
+
+const verdicts = [[90, 'Superstar!'], [75, 'Great singing'], [55, 'Nice one'], [35, 'Getting there'], [0, 'Keep practising']];
+let ratingTimer = null;
+
+/** A last line gets this long before the rating covers it. */
+const LAST_LINE_MS = 3500;
+
+/** Covers the lyrics at the end of a song, until something plays again. */
+function showRating({ title, score, pitch, sung, harmony }) {
+  setText($('rating-score'), `${score}%`);
+  setText($('rating-head'), verdicts.find(([from]) => score >= from)[1]);
+  setText($('rating-detail'), `${title}: ${pitch}% in tune${harmony ? ` + ${harmony}% harmony` : ''}. You sang ${sung}% of it.`);
+  lastScore = score;
+  const last = lyrics.lines?.findLast((line) => line.text.trim())?.startMs ?? 0;
+  const left = mode === 'synced' && clock.playing ? last + LAST_LINE_MS - clock.position() : 0;
+  clearTimeout(ratingTimer);
+  ratingTimer = setTimeout(() => {
+    document.body.classList.add('rated');
+    ratingTimer = setTimeout(hideRating, 15000);
+  }, Math.max(0, left));
+}
+/** Whether the last words were reached. Without their times, the last tenth of the song counts. */
+function lastWords() {
+  const position = clock.position();
+  if (mode === 'synced') return position >= (lyrics.lines.findLast((line) => line.text.trim()) ?? lyrics.lines.at(-1)).startMs;
+  return clock.duration > 0 && position > clock.duration * 0.9;
+}
+function hideRating() {
+  clearTimeout(ratingTimer);
+  document.body.classList.remove('rated');
+}
+
 function onEvent(name, payload) {
+  if (name === 'singing') return showSinging(payload);
+  if (name === 'rating') return showRating(payload);
+  if (name === 'karaoke') return showKaraoke(payload);
+  if (name === 'melody') {
+    melody.add(payload);
+    return makeRoom();
+  }
+  if (name === 'stopping') {
+    // The person paused or stopped, which is heard a little later.
+    if (lastWords()) send('rate_song');
+    return;
+  }
+  if (name === 'starting') {
+    startsAt = performance.now() + payload;
+    return countDown();
+  }
   if (name === 'overlay') {
     document.body.dataset.corner = payload.corner;
     document.body.classList.toggle('resizing', payload.resizing);
@@ -135,6 +274,9 @@ function onEvent(name, payload) {
     let change = 'steady';
     if (payload.kind === 'nowPlaying') change = clock.update(payload);
     else clock.reset();
+    melody.hold(payload.kind === 'nowPlaying' && !payload.playing);
+    if (change === 'pause' && !document.body.classList.contains('rated') && lastWords()) send('rate_song');
+    if (payload.playing && ['new', 'play', 'seek'].includes(change)) hideRating();
     render(change !== 'steady', !['steady', 'nudge', 'play', 'pause'].includes(change));
   } else if (name === 'lyrics') {
     const key = JSON.stringify(payload);
@@ -173,10 +315,12 @@ for (const type of ['contextmenu', 'selectstart', 'dragstart']) {
 document.addEventListener('wheel', (event) => event.preventDefault(), { passive: false });
 
 let send = async () => {};
+showSinging({ on: false });
 // The app checks that this follows the window.
 function tellSize() {
   send('page_size', { width: innerWidth, height: innerHeight });
 }
+$('karaoke').addEventListener('click', () => send('toggle_karaoke'));
 setupHandle($('handle'), document.querySelectorAll('[data-edge]'), (command, args) => send(command, args));
 render();
 send = await connect(onEvent);

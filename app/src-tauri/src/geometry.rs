@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const HANDLE_SIZE: f64 = 28.0;
+/// The karaoke button comes right after the handle, clockwise around the window.
 pub const EDGE_SIZE: f64 = 14.0;
 pub const MIN_WIDTH: f64 = 420.0;
 pub const MIN_HEIGHT: f64 = 120.0;
@@ -64,6 +65,7 @@ pub fn takes_clicks(
     width: f64,
     height: f64,
     corner: Corner,
+    button: bool,
     resizing: bool,
 ) -> bool {
     if x < 0.0 || y < 0.0 || x >= width || y >= height {
@@ -71,21 +73,36 @@ pub fn takes_clicks(
     }
     let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
     let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
-    let in_handle_x = if left {
-        x < HANDLE_SIZE
+    // From the corner that the handle is in.
+    let from_side = if left { x } else { width - x };
+    let from_end = if top { y } else { height - y };
+    let beside = left == top; // or else above or below
+    let (along, across) = if beside {
+        (from_side, from_end)
     } else {
-        x >= width - HANDLE_SIZE
+        (from_end, from_side)
     };
-    let in_handle_y = if top {
-        y < HANDLE_SIZE
-    } else {
-        y >= height - HANDLE_SIZE
-    };
-    if in_handle_x && in_handle_y {
+    let buttons = if button { 2.0 } else { 1.0 } * HANDLE_SIZE;
+    if across < HANDLE_SIZE && along < buttons {
         return true;
     }
     resizing
         && (x < EDGE_SIZE || y < EDGE_SIZE || x >= width - EDGE_SIZE || y >= height - EDGE_SIZE)
+}
+
+/// Whether the handle, a square with sides of `size` in a corner of the window, can
+/// be clicked on one of the screens. Without it the window could not be moved back.
+pub fn in_reach(window: Rect, corner: Corner, size: f64, screens: &[Rect]) -> bool {
+    const ENOUGH: f64 = 4.0;
+    let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+    let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+    let x = window.x + if left { 0.0 } else { window.width - size };
+    let y = window.y + if top { 0.0 } else { window.height - size };
+    screens.iter().any(|screen| {
+        let across = (x + size).min(screen.x + screen.width) - x.max(screen.x);
+        let down = (y + size).min(screen.y + screen.height) - y.max(screen.y);
+        across >= ENOUGH && down >= ENOUGH
+    })
 }
 
 /// Where a window of this size goes: lower middle of `area`, but never above it.
@@ -135,8 +152,34 @@ mod tests {
     };
 
     #[test]
+    fn the_handle_must_be_on_a_screen() {
+        let screen = |x: f64| Rect {
+            x,
+            y: 0.0,
+            width: 1000.0,
+            height: 600.0,
+        };
+        let window = |x: f64, y: f64| Rect {
+            x,
+            y,
+            width: 400.0,
+            height: 100.0,
+        };
+        let reach = |at, corner| in_reach(at, corner, 28.0, &[screen(0.0), screen(1000.0)]);
+        assert!(reach(window(1500.0, 50.0), Corner::TopLeft));
+        assert!(
+            !reach(window(2100.0, 50.0), Corner::TopLeft),
+            "an unplugged screen"
+        );
+        assert!(!reach(window(-100.0, 50.0), Corner::TopLeft));
+        assert!(reach(window(-100.0, 50.0), Corner::TopRight));
+        assert!(!reach(window(100.0, 590.0), Corner::BottomLeft));
+        assert!(reach(window(-10.0, -10.0), Corner::TopLeft), "partly off");
+    }
+
+    #[test]
     fn only_the_handle_takes_clicks() {
-        let hit = |x, y, corner| takes_clicks(x, y, 800.0, 180.0, corner, false);
+        let hit = |x, y, corner| takes_clicks(x, y, 800.0, 180.0, corner, false, false);
         assert!(hit(5.0, 5.0, Corner::TopLeft));
         assert!(!hit(5.0, 5.0, Corner::TopRight));
         assert!(hit(795.0, 5.0, Corner::TopRight));
@@ -144,6 +187,22 @@ mod tests {
         assert!(hit(5.0, 175.0, Corner::BottomLeft));
         assert!(!hit(400.0, 90.0, Corner::TopLeft));
         assert!(!hit(28.0, 5.0, Corner::TopLeft));
+    }
+
+    #[test]
+    fn the_karaoke_button_comes_clockwise_after_the_handle() {
+        let hit = |x, y, corner| takes_clicks(x, y, 800.0, 180.0, corner, true, false);
+        for (x, y, corner) in [
+            (40.0, 5.0, Corner::TopLeft),
+            (795.0, 40.0, Corner::TopRight),
+            (760.0, 175.0, Corner::BottomRight),
+            (5.0, 140.0, Corner::BottomLeft),
+        ] {
+            assert!(hit(x, y, corner), "{corner:?}");
+            assert!(!takes_clicks(x, y, 800.0, 180.0, corner, false, false));
+        }
+        assert!(!hit(5.0, 40.0, Corner::TopLeft));
+        assert!(!hit(60.0, 5.0, Corner::TopLeft));
     }
 
     #[test]
@@ -156,7 +215,7 @@ mod tests {
                 Corner::BottomLeft,
             ] {
                 assert!(
-                    !takes_clicks(x, y, 800.0, 180.0, corner, true),
+                    !takes_clicks(x, y, 800.0, 180.0, corner, true, true),
                     "{x} {y} {corner:?}"
                 );
             }
@@ -166,8 +225,24 @@ mod tests {
     #[test]
     fn edges_take_clicks_only_while_resizing() {
         for (x, y) in [(400.0, 3.0), (400.0, 177.0), (3.0, 90.0), (797.0, 90.0)] {
-            assert!(!takes_clicks(x, y, 800.0, 180.0, Corner::TopLeft, false));
-            assert!(takes_clicks(x, y, 800.0, 180.0, Corner::TopLeft, true));
+            assert!(!takes_clicks(
+                x,
+                y,
+                800.0,
+                180.0,
+                Corner::TopLeft,
+                false,
+                false
+            ));
+            assert!(takes_clicks(
+                x,
+                y,
+                800.0,
+                180.0,
+                Corner::TopLeft,
+                false,
+                true
+            ));
         }
         assert!(!takes_clicks(
             400.0,
@@ -175,6 +250,7 @@ mod tests {
             800.0,
             180.0,
             Corner::TopLeft,
+            true,
             true
         ));
     }

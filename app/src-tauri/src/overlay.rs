@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewWindow};
 
-use crate::geometry::{resized, resting_place, takes_clicks, Corner, Edge, Rect};
+use crate::geometry::{
+    in_reach, resized, resting_place, takes_clicks, Corner, Edge, Rect, HANDLE_SIZE,
+};
+use crate::karaoke::Karaoke;
 use crate::platform;
 
 const CHECK_NEAR: Duration = Duration::from_millis(33);
@@ -37,13 +40,17 @@ struct Inner {
     last_position: Option<(i32, i32)>,
     resize: Option<Resize>,
     page: Page,
+    reach_checked: Option<Instant>,
+    out_of_reach: bool,
 }
 
-/// A drag on an edge. Measured with the system's cursor position: the page's own
-/// numbers depend on where the window is, which the drag itself changes, so each
-/// step would add to the next and the window could grow without end.
+/// A drag on an edge, or on the handle where Lytra moves its window itself.
+/// Measured with the system's cursor position: the page's own numbers depend on
+/// where the window is, which the drag itself changes, so each step would add to
+/// the next and the window could grow without end.
 struct Resize {
-    edge: Edge,
+    /// `None` moves the window.
+    edge: Option<Edge>,
     start: Rect,
     cursor: (f64, f64),
     /// The size of the display.
@@ -53,6 +60,8 @@ struct Resize {
 
 /// About one change per frame. More only costs work that is never seen.
 const RESIZE_EVERY: Duration = Duration::from_millis(16);
+/// A move costs little, and a missing step is easy to see on a fast display.
+const MOVE_EVERY: Duration = Duration::from_millis(7);
 
 /// The size the page was last laid out for. The system's web view can miss a
 /// change of the window's size and stretch the old picture instead.
@@ -87,10 +96,10 @@ impl Page {
             return None;
         }
         self.tries += 1;
-        eprintln!(
-            "lytra: the page is {width}x{height} in a window of {}x{}, shown as {shown:?}, correcting",
+        crate::log::line(&format!(
+            "overlay: the page is {width}x{height} in a window of {}x{}, shown as {shown:?}, correcting",
             window.width, window.height
-        );
+        ));
         self.nudged = Some(window);
         Some(Rect {
             height: window.height + 2.0,
@@ -162,6 +171,55 @@ pub fn place(window: &WebviewWindow) {
     };
 }
 
+/// How often to look whether the handle is still on a screen. It has to be missing
+/// twice in a row, as screens come and go for a moment when they change.
+const CHECK_REACH: Duration = Duration::from_secs(2);
+
+/// Whether the window's screen was unplugged, or it was left where the handle
+/// cannot be clicked.
+fn is_lost(window: &WebviewWindow, inner: &mut Inner, now: Instant) -> bool {
+    if inner.reach_checked.is_some_and(|at| now - at < CHECK_REACH) {
+        return false;
+    }
+    inner.reach_checked = Some(now);
+    let (Ok(position), Ok(size), Ok(scale), Ok(monitors)) = (
+        window.outer_position(),
+        window.inner_size(),
+        window.scale_factor(),
+        window.available_monitors(),
+    ) else {
+        return false;
+    };
+    // The Mac lays out its screens in logical pixels, Windows in physical ones.
+    let unit = |scale: f64| {
+        if cfg!(target_os = "macos") {
+            scale
+        } else {
+            1.0
+        }
+    };
+    let rect = |x: i32, y: i32, width: u32, height: u32, scale: f64| Rect {
+        x: f64::from(x) / unit(scale),
+        y: f64::from(y) / unit(scale),
+        width: f64::from(width) / unit(scale),
+        height: f64::from(height) / unit(scale),
+    };
+    let screens: Vec<Rect> = monitors
+        .iter()
+        .map(|m| {
+            let (at, size) = (m.position(), m.size());
+            rect(at.x, at.y, size.width, size.height, m.scale_factor())
+        })
+        .collect();
+    let own = rect(position.x, position.y, size.width, size.height, scale);
+    let handle = HANDLE_SIZE * scale / unit(scale);
+    // No screens at all: the lid is closed.
+    let lost = !screens.is_empty() && !in_reach(own, inner.shown.corner, handle, &screens);
+    let twice = lost && inner.out_of_reach;
+    inner.out_of_reach = lost && !twice;
+    twice
+}
+
 /// Runs for the life of the app.
 pub fn watch_cursor(app: AppHandle) {
     thread::Builder::new()
@@ -213,6 +271,10 @@ fn check(app: &AppHandle) -> bool {
         // A step soon after another is skipped, so the last one may be missing.
         drop(inner);
         let _ = follow_edge(&window, &overlay, false);
+        if !platform::button_down() {
+            // The page may have missed it, and the window would stick to the cursor.
+            end(&window, &overlay);
+        }
         inner = overlay.lock();
     } else {
         if let Some(size) = inner.page.check(rect, shown, now) {
@@ -230,6 +292,14 @@ fn check(app: &AppHandle) -> bool {
         }
     }
     let busy = inner.moving_until.is_some() || inner.resize.is_some();
+    let near = x > -NEAR && y > -NEAR && x < rect.width + NEAR && y < rect.height + NEAR;
+    // Not next to the cursor, where a drag may be about to begin.
+    if !busy && !near && is_lost(&window, &mut inner, now) {
+        drop(inner); // see above
+        crate::log::line("overlay: the handle was off every screen, bringing the window back");
+        place(&window);
+        return true;
+    }
     let clickable = busy
         || takes_clicks(
             x,
@@ -237,6 +307,7 @@ fn check(app: &AppHandle) -> bool {
             rect.width,
             rect.height,
             inner.shown.corner,
+            app.state::<Karaoke>().view().available,
             inner.shown.resizing,
         );
     if inner.lets_clicks_through != Some(!clickable)
@@ -244,7 +315,7 @@ fn check(app: &AppHandle) -> bool {
     {
         inner.lets_clicks_through = Some(!clickable);
     }
-    busy || (x > -NEAR && y > -NEAR && x < rect.width + NEAR && y < rect.height + NEAR)
+    busy || near
 }
 
 fn window_rect(window: &WebviewWindow) -> Option<Rect> {
@@ -259,6 +330,15 @@ fn window_rect(window: &WebviewWindow) -> Option<Rect> {
     })
 }
 
+/// For the Mac. On macOS 26, every second one of the system's own drags holds the
+/// window back until the button is released, as it is in a space of its own. The
+/// page goes on with `resize_step` and `resize_end`.
+#[tauri::command]
+pub fn move_begin(window: WebviewWindow, overlay: State<'_, Overlay>) {
+    begin(&window, &overlay, None);
+}
+
+/// Everywhere else, the system moves the window.
 #[tauri::command]
 pub fn start_drag(window: WebviewWindow, overlay: State<'_, Overlay>) -> Result<(), String> {
     {
@@ -281,12 +361,16 @@ pub fn next_corner(app: AppHandle) {
 
 #[tauri::command]
 pub fn resize_begin(window: WebviewWindow, overlay: State<'_, Overlay>, edge: Edge) {
+    begin(&window, &overlay, Some(edge));
+}
+
+fn begin(window: &WebviewWindow, overlay: &Overlay, edge: Option<Edge>) {
     let largest = window.current_monitor().ok().flatten().map(|monitor| {
         let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
         (size.width, size.height)
     });
-    platform::resizing(&window, true);
-    overlay.lock().resize = match (window_rect(&window), platform::cursor(&window), largest) {
+    platform::resizing(window, true);
+    overlay.lock().resize = match (window_rect(window), platform::cursor(window), largest) {
         (Some(start), Some(cursor), Some(largest)) => Some(Resize {
             edge,
             start,
@@ -311,10 +395,15 @@ fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::
             return Ok(());
         };
         let now = Instant::now();
+        let every = if resize.edge.is_some() {
+            RESIZE_EVERY
+        } else {
+            MOVE_EVERY
+        };
         if !last
             && resize
                 .applied
-                .is_some_and(|at| now.duration_since(at) < RESIZE_EVERY)
+                .is_some_and(|at| now.duration_since(at) < every)
         {
             return Ok(());
         }
@@ -322,13 +411,15 @@ fn follow_edge(window: &WebviewWindow, overlay: &Overlay, last: bool) -> tauri::
         let Some((x, y)) = platform::cursor(window) else {
             return Ok(());
         };
-        resized(
-            resize.start,
-            resize.edge,
-            x - resize.cursor.0,
-            y - resize.cursor.1,
-            resize.largest,
-        )
+        let (dx, dy) = (x - resize.cursor.0, y - resize.cursor.1);
+        match resize.edge {
+            Some(edge) => resized(resize.start, edge, dx, dy, resize.largest),
+            None => Rect {
+                x: resize.start.x + dx,
+                y: resize.start.y + dy,
+                ..resize.start
+            },
+        }
     };
     match window_rect(window) {
         Some(now) if now != next => platform::set_frame(window, now, next),
@@ -344,9 +435,13 @@ pub fn page_size(overlay: State<'_, Overlay>, width: f64, height: f64) {
 
 #[tauri::command]
 pub fn resize_end(window: WebviewWindow, overlay: State<'_, Overlay>) {
-    let _ = follow_edge(&window, &overlay, true);
+    end(&window, &overlay);
+}
+
+fn end(window: &WebviewWindow, overlay: &Overlay) {
+    let _ = follow_edge(window, overlay, true);
     overlay.lock().resize = None;
-    platform::resizing(&window, false);
+    platform::resizing(window, false);
 }
 
 #[cfg(test)]

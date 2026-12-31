@@ -42,6 +42,8 @@ pub struct SourceConfig {
     /// `scripts/build-mac-adapter.sh`. Only used on macOS. Without it, only
     /// Spotify and Music can be detected there.
     pub mac_adapter_dir: Option<PathBuf>,
+    /// Gets what the player says about its position, whenever that changes. Only on macOS.
+    pub log: Option<fn(&str)>,
 }
 
 /// Keeps detection running. Dropping it stops detection and ends any child

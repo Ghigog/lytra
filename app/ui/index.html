@@ -11,10 +11,12 @@
 <body data-state="idle" data-corner="topLeft">
   <main id="glass">
     <section id="song">
-      <img id="logo" src="logo.png" alt="" draggable="false">
       <div id="meta">
         <h1 id="title" dir="auto">Lytra</h1>
         <p id="artist" dir="auto"></p>
+        <canvas id="melody"></canvas>
+        <p id="karaoke-note" dir="auto" hidden></p>
+        <p id="singing"><b></b> <span></span></p>
       </div>
     </section>
     <section id="stage">
@@ -24,10 +26,22 @@
         <p id="notice-head" dir="auto"></p>
         <p id="notice-detail" dir="auto"></p>
       </div>
+      <div id="rating">
+        <p id="rating-score"></p>
+        <div><p id="rating-head"></p><p id="rating-detail"></p></div>
+      </div>
+      <div id="waiting">
+        <p id="waiting-seconds"></p>
+        <div>
+          <p id="waiting-head">The sound is on its way</p>
+          <p id="waiting-detail">Keep it playing while Lytra takes the singer out.</p>
+        </div>
+      </div>
       <ul id="help">
         <li><b>Drag</b> the bead to move</li>
         <li><b>Click</b> it to resize</li>
         <li><b>Right-click</b> it to change corner</li>
+        <li id="help-karaoke" hidden><b>Press</b> the microphone for karaoke</li>
       </ul>
     </section>
   </main>
@@ -35,6 +49,7 @@
     <div data-edge="n"></div><div data-edge="e"></div><div data-edge="s"></div><div data-edge="w"></div>
     <div data-edge="nw"></div><div data-edge="ne"></div><div data-edge="se"></div><div data-edge="sw"></div>
   </div>
-  <div id="handle" role="button" aria-label="Move, resize or change corner"><span></span></div>
+  <button id="karaoke" aria-label="Karaoke mode" aria-pressed="false" hidden><span><i></i></span></button>
+  <div id="handle" role="button" aria-label="Move, resize or change corner"><span><i></i></span></div>
 </body>
 </html>

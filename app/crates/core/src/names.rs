@@ -67,6 +67,21 @@ pub fn candidates(title: &str, artist: &str) -> Vec<Candidate> {
     list
 }
 
+/// Whether this is the title of a video and not only of a song, so that it says
+/// which recording it is.
+pub fn is_video(title: &str) -> bool {
+    clean_title(title).had_video_noise
+}
+
+/// Whether a record under the title of this video, by `other`, is of the same
+/// artist. Channels change their names, and titles mostly name the artist.
+pub fn same_upload(title: &str, artist: &str, other: &str) -> bool {
+    let (ours, theirs) = (clean_artist(artist).name, clean_artist(other).name);
+    let named = split_prefix(&clean_title(title).title)
+        .is_some_and(|(left, right)| same_name(left, &theirs) || same_name(right, &theirs));
+    named || same_name(&ours, &theirs)
+}
+
 fn pair(artist: &str, title: &str) -> Candidate {
     Candidate {
         artist: artist.to_string(),
@@ -148,7 +163,8 @@ struct Title {
 
 fn clean_title(title: &str) -> Title {
     let mut noise = false;
-    let mut text = title.trim().to_string();
+    // Some uploads have a wide gap where others have a dash.
+    let mut text = dashed(title.trim());
 
     if let Some(at) = text.find(['|', '｜']) {
         if !text[..at].trim().is_empty() {
@@ -198,6 +214,14 @@ fn clean_title(title: &str) -> Title {
     Title {
         title: text,
         had_video_noise: noise,
+    }
+}
+
+/// "Artist     Title" as "Artist - Title".
+fn dashed(title: &str) -> String {
+    match title.split_once("   ").map(|(l, r)| (l, r.trim_start())) {
+        Some((left, right)) if last_dash(left).is_none() => format!("{left} - {right}"),
+        _ => title.to_string(),
     }
 }
 
@@ -346,6 +370,18 @@ mod tests {
 
     fn s(a: &str, t: &str) -> (String, String) {
         (a.to_string(), t.to_string())
+    }
+
+    #[test]
+    fn a_wide_gap_is_a_dash() {
+        let found = candidates("Mira Vale     Glass Harbor", "someone123");
+        let split = found.iter().find(|c| c.guess).unwrap();
+        assert_eq!(
+            (&*split.artist, &*split.title),
+            ("Mira Vale", "Glass Harbor")
+        );
+        assert_eq!(dashed("A - B     C"), "A - B     C");
+        assert_eq!(dashed("Glass  Harbor"), "Glass  Harbor");
     }
 
     #[test]

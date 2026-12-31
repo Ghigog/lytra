@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { sampleLines, sampleSong, timedLine } from '../ui/sample.js';
-import { lineIndexAt } from '../ui/timeline.js';
+import { lineToShow } from '../ui/timeline.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = fileURLToPath(new URL('../ui', import.meta.url));
@@ -156,8 +156,25 @@ await check('playing demo states have no console errors', async () => {
 await check('the current line is right at several times', async () => {
   for (const t of [0, 900, 4599, 4600, 13000, 25000, 39000]) {
     const page = await open(`?state=synced&paused&t=${t}`);
-    const index = lineIndexAt(sampleLines, t);
+    const index = lineToShow(sampleLines, t);
     assert.equal(await currentLine(page), index < 0 ? null : sampleLines[index].text, `at ${t}`);
+    await page.close();
+  }
+});
+
+await check('the next line shows rather than the one before when both do not fit', async () => {
+  for (const [state, before] of [['long', false], ['synced', true]]) {
+    const page = await open(`?state=${state}&paused&t=13000`);
+    const lines = await page.evaluate(() => {
+      const box = document.querySelector('#lines').getBoundingClientRect();
+      const now = Number(document.querySelector('.line.current').dataset.index);
+      return [...document.querySelectorAll('.line')].filter((n) => n.style.opacity > 0).map((n) => {
+        const { top, bottom } = n.getBoundingClientRect();
+        return [n.dataset.index - now, top >= box.top - 2 && bottom <= box.bottom + 2];
+      });
+    });
+    assert.ok(lines.some(([i, whole]) => i === 1 && whole), `${state}: ${JSON.stringify(lines)}`);
+    assert.equal(lines.some(([i]) => i === -1), before, `${state}: ${JSON.stringify(lines)}`);
     await page.close();
   }
 });
@@ -194,7 +211,7 @@ await check('playing: fill keeps time, lines advance, jitter ignored, seeks and 
   for (const position of [29000, 5200]) {
     sent = await emit(page, 'song', song(position));
     await page.waitForTimeout(250);
-    assert.equal(await currentLine(page), sampleLines[lineIndexAt(sampleLines, position)].text);
+    assert.equal(await currentLine(page), sampleLines[lineToShow(sampleLines, position)].text);
     await expectFrom(position, sent);
   }
 
@@ -238,6 +255,44 @@ await check('an event without word timing highlights the line; nothing runs when
   await page.close();
 });
 
+await check('the karaoke button follows the handle, and says what it waits for', async () => {
+  const page = await open('', { tauri: true });
+  const button = page.locator('#karaoke'), note = page.locator('#karaoke-note');
+  assert.equal(await button.isVisible(), false);
+  const karaoke = (stage, more = {}) => emit(page, 'karaoke', { available: true, stage, percent: 0, message: null, ...more });
+  await karaoke('off');
+  assert.equal(await button.getAttribute('aria-pressed'), 'false');
+  const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
+  for (const [corner, x, y] of [['topLeft', 28, 0], ['topRight', 0, 28], ['bottomRight', -28, 0], ['bottomLeft', 0, -28]]) {
+    await emit(page, 'overlay', { corner, resizing: false });
+    const [handle, next] = [await box('#handle'), await box('#karaoke')];
+    assert.deepEqual([next.x - handle.x, next.y - handle.y, next.width], [x, y, 28], corner);
+  }
+  for (const height of [120, 180]) {
+    await page.setViewportSize({ width: 800, height });
+    const places = new Set();
+    for (const corner of ['topRight', 'bottomRight', 'bottomLeft', 'topLeft']) {
+      await emit(page, 'overlay', { corner, resizing: false });
+      await page.waitForTimeout(100);
+      const [title, stage] = [await box('#title'), await box('#stage')];
+      places.add([title.x, title.y, stage.x, stage.y].join());
+      assert.ok(title.y >= 26.5, `the title is under the buttons in a window of ${height}`);
+    }
+    assert.equal(places.size, 1, 'the text moves with the buttons');
+  }
+  await button.click();
+  assert.ok(await page.evaluate(() => window.__calls.some(([command]) => command === 'toggle_karaoke')));
+  await karaoke('downloading', { percent: 45 });
+  assert.equal(await note.innerText(), 'Downloading, 45%');
+  assert.equal(await button.getAttribute('aria-pressed'), 'true');
+  await karaoke('on');
+  assert.equal(await note.isVisible(), false);
+  await karaoke('off', { message: 'Stopped' });
+  assert.equal(await note.innerText(), 'Stopped');
+  await karaoke('off');
+  assert.equal(await note.isVisible(), false);
+});
+
 await check('handle gestures call the right commands', async () => {
   const page = await open('', { tauri: true });
   const calls = () => page.evaluate(() => window.__calls.splice(0).map((c) => c[0]));
@@ -254,6 +309,18 @@ await check('handle gestures call the right commands', async () => {
   await page.mouse.move(30, 20, { steps: 4 });
   await page.mouse.up();
   assert.deepEqual(await calls(), ['start_drag']);
+  // On the Mac, Lytra moves the window itself.
+  await page.evaluate(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
+  for (let round = 0; round < 3; round++) {
+    await page.mouse.move(14, 14);
+    await page.mouse.down();
+    await page.mouse.move(60, 40, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(50);
+    const seen = await calls();
+    assert.deepEqual([seen[0], seen.at(-2), seen.at(-1)], ['move_begin', 'resize_step', 'resize_end']);
+    assert.equal(seen.filter((c) => c !== 'resize_step').length, 2);
+  }
   await page.mouse.click(14, 14, { button: 'right' });
   assert.deepEqual(await calls(), ['next_corner']);
 
@@ -301,24 +368,13 @@ await check('edges resize only while resizing is on', async () => {
   await page.close();
 });
 
-await check('the app can turn the sample on and off; no other demo content in the app', async () => {
+await check('the app shows no demo content', async () => {
   requests.length = 0;
   const page = await open('?state=long&bg=white&t=5000', { tauri: true });
   assert.equal(await page.evaluate(() => document.body.dataset.state), 'idle');
   assert.equal(await page.evaluate(() => document.documentElement.dataset.demoBg), undefined);
   assert.ok(!requests.some((u) => u.endsWith('/demo.js')), 'demo.js was loaded');
-  const title = () => page.locator('#title').textContent();
-  await emit(page, 'song', song(100, { title: 'Real One' }));
-  await emit(page, 'lyrics', { kind: 'loading' });
-  await emit(page, 'sample', true);
-  await page.waitForTimeout(1300);
-  assert.equal(await title(), sampleSong.title);
-  assert.ok((await page.locator('.word').count()) > 0);
-  await emit(page, 'song', song(100, { title: 'Real Two' }));
-  assert.equal(await title(), sampleSong.title, 'real events must wait');
-  await emit(page, 'sample', false);
-  assert.equal(await title(), 'Real Two');
-  assert.equal(await page.evaluate(() => document.body.dataset.state), 'loading');
+  assert.ok(!requests.some((u) => u.endsWith('/sample.js')), 'sample.js was loaded');
   await page.close();
 });
 
@@ -341,6 +397,222 @@ await check('the title section is as wide as its text, up to a limit', async () 
   const long = await widthWith('Endless '.repeat(20));
   for (const { text, stage } of [short, wrapped]) assert.ok(stage - text < 24, `${stage} ${text}`);
   assert.ok(short.stage < wrapped.stage && long.stage < 800 * 0.36, JSON.stringify([short, wrapped, long]));
+  await page.close();
+});
+
+await check('singing shows a score and hints, and a rating that goes away', async () => {
+  const page = await open('', { tauri: true });
+  await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines });
+  await emit(page, 'song', song(9000, { playing: false }));
+  const singing = page.locator('#singing');
+  assert.equal(await singing.isVisible(), false);
+  await emit(page, 'singing', { on: true, score: null, hint: null });
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '–% Sing along');
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '72% A bit low ↓');
+  const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
+  const stage = (await box('#stage')).left;
+  const points = Array.from({ length: 60 }, (_, i) => [7 + i / 10, i % 20 < 3 ? null : 60 + (i % 7)]);
+  // As often as the app sends them.
+  const sung = points.slice(0, 28).flatMap(([t, p]) => [0, 1, 2, 3, 4].map((i) => [t + i / 50, p]));
+  assert.equal(await page.locator('#melody').isVisible(), false);
+  await emit(page, 'melody', { restart: true, now: 10, original: points, singer: sung.map(([t, p]) => [t, p && p - 12]) });
+  assert.equal(await page.locator('#melody').isVisible(), true);
+  // Between the song's name and the score, and as wide as that side.
+  const [artist, drawn, points_, side] = [await box('#artist'), await box('#melody'), await box('#singing'), await box('#song')];
+  assert.ok(artist.bottom - 5 <= drawn.top && drawn.bottom <= points_.top && points_.bottom <= side.bottom, JSON.stringify([artist, drawn, points_]));
+  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 36 && drawn.height < 56, JSON.stringify([drawn, side]));
+  assert.ok(await page.locator('.line.current').isVisible());
+  await page.waitForTimeout(150);
+  // An octave lower is right, so the singer's line is green.
+  const count = (r, g, b) => page.locator('#melody').evaluate((c, colour) => {
+    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+    copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
+    const { data } = copy.getImageData(0, 0, c.width / 2 - 20, c.height);
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) count += colour.every((v, k) => data[i + k] === v);
+    return count;
+  }, [r, g, b]);
+  const green = await count(0x7d, 0xff, 0xb2);
+  assert.ok(green > 30, `${green}`);
+  assert.equal(await count(0xff, 0xb3, 0xdc), 0);
+  // A consonant does not break the line, a breath does. The dot is on the line for now.
+  const columns = async (hole, melody) => {
+    const steady = Array.from({ length: 160 }, (_, i) => [7.5 + i / 64, i >= 60 && i < 60 + hole ? null : 60]);
+    await emit(page, 'melody', { restart: true, now: 10, original: points.map(([t]) => [t, melody]), singer: steady });
+    await page.waitForTimeout(100);
+    return page.locator('#melody').evaluate((c) => {
+      const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+      copy.drawImage(c, 0, 0);
+      const { data } = copy.getImageData(0, 0, c.width, c.height);
+      const filled = Array.from({ length: c.width }, (_, x) => Array.from({ length: c.height }, (_, y) => data[(y * c.width + x) * 4 + 3]).some((v) => v > 60));
+      const first = filled.indexOf(true, 19), dot = Math.round(19 + (c.width - 19) / 2) - 4; // right of the note names
+      const green = (x) => Array.from({ length: c.height }, (_, y) => (y * c.width + x) * 4).some((i) => data[i] === 0x7d && data[i + 1] === 0xff);
+      return { broken: filled.slice(first, dot).filter((v) => !v).length, dot: green(dot) };
+    });
+  };
+  assert.deepEqual(await columns(16, 72), { broken: 0, dot: true });
+  assert.ok((await columns(40, null)).broken > 5);
+  // A second voice is pink once it is held for a moment.
+  const harmony = points.map(([, p]) => p && [4, -3]);
+  const second = sung.map(([t, p]) => [t, p && p + 4]);
+  await emit(page, 'melody', { restart: true, now: 10, original: points, harmony, singer: second });
+  await page.waitForTimeout(100);
+  const pink = await count(0xff, 0xb3, 0xdc);
+  assert.ok(pink > 15, `${pink}`);
+  // Where the song has no words there is no line: here only until now, at 9 seconds.
+  const blue = () => count(0x5f, 0xb8, 0xe6);
+  assert.ok((await blue()) > 30);
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: [[9000, 20000]] });
+  await page.waitForTimeout(100);
+  assert.equal(await blue(), 0);
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
+  await page.waitForTimeout(100);
+  assert.ok((await blue()) > 30);
+  // In a break the line for now becomes a note, and the voice is not drawn.
+  const middle = () => page.locator('#melody').evaluate((c) => {
+    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+    copy.drawImage(c, 0, 0);
+    const { data } = copy.getImageData(Math.floor(19 + (c.width - 19) / 2), 0, 1, c.height);
+    return Array.from({ length: c.height }, (_, y) => data[y * 4 + 3]).filter((v) => v > 240).length / c.height;
+  });
+  assert.ok((await middle()) > 0.7, `${await middle()}`);
+  const voice = points.map(([t]) => [t, 60]).filter(([t]) => t <= 10);
+  const during = async (parts) => {
+    await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts });
+    await emit(page, 'melody', { restart: true, now: 10, original: points.map(([t]) => [t, 60]), singer: voice });
+    await page.waitForTimeout(700);
+    return { line: (await middle()) > 0.7, voice: (await count(0x7d, 0xff, 0xb2)) + (await count(0xe9, 0xf3, 0xfd)) > 10 };
+  };
+  assert.deepEqual(await during([[0, 1000], [20000, 30000]]), { line: false, voice: false });
+  // The line is back shortly before the singing, and does not go for a short gap.
+  assert.deepEqual(await during([[0, 1000], [10500, 30000]]), { line: true, voice: false });
+  assert.deepEqual(await during([[0, 8500], [12000, 30000]]), { line: true, voice: true });
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
+  // Skipping forgets the rest of the melody.
+  await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
+  await page.waitForTimeout(100);
+  const ahead = await page.locator('#melody').evaluate((c) => {
+    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
+    copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
+    const { data } = copy.getImageData(c.width / 2 + 20, 0, c.width / 2 - 20, c.height);
+    return data.some((v) => v);
+  });
+  assert.equal(ahead, false);
+  // While the song is paused, the line stands still.
+  const half = points.map(([t, p]) => [t, t < 10 ? p : null]);
+  await emit(page, 'melody', { restart: true, now: 10, original: half, singer: [] });
+  const look = () => page.locator('#melody').evaluate((c) => c.toDataURL());
+  await page.waitForTimeout(100);
+  const still = await look();
+  await page.waitForTimeout(400);
+  assert.equal(await look(), still);
+  await emit(page, 'song', song(9000));
+  await page.waitForTimeout(400);
+  assert.notEqual(await look(), still);
+  await emit(page, 'song', song(9400, { playing: false }));
+  await page.clock.install();
+  await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
+  assert.equal(await page.locator('#rating').isVisible(), true);
+  assert.equal(await page.locator('#lines').evaluate((n) => getComputedStyle(n).opacity), '0');
+  assert.equal(await page.locator('#rating-head').textContent(), 'Great singing');
+  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune. You sang 94% of it.');
+  await emit(page, 'rating', { title: 'Tide', score: 92, pitch: 91, sung: 94, harmony: 6 });
+  assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune + 6% harmony. You sang 94% of it.');
+  // It covers the lyrics only until something plays.
+  await emit(page, 'singing', { on: true, score: null, hint: null });
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '92% Last song');
+  await emit(page, 'singing', { on: true, score: null, hint: 'nice' });
+  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '–% Nice');
+  await page.clock.fastForward(5000);
+  assert.equal(await page.locator('#rating').isVisible(), true);
+  await emit(page, 'song', song(9000));
+  assert.equal(await page.locator('#rating').isVisible(), false);
+  // A rating that comes before the end waits for the last line.
+  const last = sampleLines.at(-1).startMs;
+  await emit(page, 'song', song(last + 500));
+  await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
+  assert.equal(await page.locator('#rating').isVisible(), false);
+  await page.clock.fastForward(4000);
+  assert.equal(await page.locator('#rating').isVisible(), true);
+  await emit(page, 'song', { ...song(0), title: 'Another' });
+  assert.equal(await page.locator('#rating').isVisible(), false);
+  assert.equal(await page.locator('#lines').isVisible(), true);
+  await emit(page, 'singing', { on: false, score: null, hint: null });
+  assert.equal(await singing.isVisible(), false);
+  assert.equal(await page.locator('#melody').isVisible(), false);
+  assert.ok((await box('#stage')).left <= stage);
+  await page.close();
+});
+
+await check('stopping after the last words asks for the rating', async () => {
+  const page = await open('', { tauri: true });
+  const last = sampleLines.at(-1).startMs;
+  const asked = () => page.evaluate(() => window.__calls.splice(0).filter(([name]) => name === 'rate_song').length);
+  await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines });
+  await emit(page, 'song', song(last - 3000));
+  await emit(page, 'stopping', null);
+  await emit(page, 'song', song(last - 2500, { playing: false }));
+  assert.equal(await asked(), 0);
+  await emit(page, 'song', song(last + 100));
+  await emit(page, 'stopping', null);
+  assert.equal(await asked(), 1);
+  // The last words began only between the pause and hearing it.
+  await emit(page, 'song', song(last + 200, { playing: false }));
+  assert.equal(await asked(), 1);
+  await page.close();
+});
+
+await check('a skip counts down to the sound', async () => {
+  const page = await open('', { tauri: true });
+  await emit(page, 'song', song(0, { playing: false }));
+  const wait = page.locator('#waiting');
+  const seconds = () => page.locator('#waiting-seconds').textContent();
+  assert.ok(!(await wait.isVisible()));
+  await emit(page, 'starting', 1500);
+  assert.ok(await wait.isVisible());
+  assert.equal(await page.locator('#lines').evaluate((n) => getComputedStyle(n).opacity), '0');
+  assert.equal(await seconds(), '2');
+  await page.waitForTimeout(700);
+  assert.equal(await seconds(), '1');
+  await emit(page, 'song', song(0));
+  assert.ok(!(await wait.isVisible()));
+  // Paused and resumed so soon that the pause itself is still to be heard.
+  await emit(page, 'starting', 2500);
+  assert.ok(!(await wait.isVisible()));
+  await emit(page, 'song', song(700, { playing: false }));
+  assert.ok(await wait.isVisible());
+  assert.match(await seconds(), /^[23]$/);
+  await page.waitForTimeout(1600);
+  assert.equal(await seconds(), '1');
+  await emit(page, 'song', song(700));
+  assert.ok(!(await wait.isVisible()));
+  // Lyrics that arrive during the wait are where they would be without it.
+  const tops = () => page.locator('.line').evaluateAll((all) => all.map((n) => n.style.transform));
+  const words = { kind: 'synced', lines: [timedLine(9000, 12000, 'one two three'), timedLine(13000, 15000, 'four five')] };
+  await emit(page, 'song', song(0));
+  await emit(page, 'lyrics', words);
+  const usual = await tops();
+  await emit(page, 'lyrics', { kind: 'loading' });
+  await emit(page, 'song', song(0, { playing: false }));
+  await emit(page, 'starting', 5000);
+  await emit(page, 'lyrics', words);
+  assert.ok(await wait.isVisible());
+  assert.deepEqual(await tops(), usual);
+  // It fits, also in a small window.
+  await emit(page, 'song', song(700, { playing: false }));
+  await emit(page, 'starting', 5000);
+  for (const size of [{ width: 420, height: 120 }, { width: 800, height: 130 }]) {
+    await page.setViewportSize(size);
+    const cut = await page.evaluate(() => {
+      const stage = document.getElementById('stage').getBoundingClientRect();
+      return [...document.querySelectorAll('#waiting p')].filter((p) => {
+        const box = p.getBoundingClientRect();
+        return box.top < stage.top - 1 || box.bottom > stage.bottom + 1 || p.scrollHeight > p.clientHeight + 3;
+      }).map((p) => p.id);
+    });
+    assert.deepEqual(cut, [], JSON.stringify(size));
+  }
   await page.close();
 });
 

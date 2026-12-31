@@ -107,6 +107,10 @@ mod imp {
         Some((cursor.x, -cursor.y))
     }
 
+    pub fn button_down() -> bool {
+        objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 1
+    }
+
     /// Reads both values in the same screen coordinates, so displays with
     /// different scales cannot disagree. Call on the main thread.
     pub fn cursor_in_window(window: &WebviewWindow) -> Option<(f64, f64)> {
@@ -134,6 +138,11 @@ mod imp {
     pub fn moved(_window: &WebviewWindow) {}
 
     pub fn resizing(_window: &WebviewWindow, _on: bool) {}
+
+    /// Only the Mac can tell.
+    pub fn button_down() -> bool {
+        true
+    }
 
     pub fn shown_size(_window: &WebviewWindow) -> Option<(f64, f64)> {
         None
