@@ -131,6 +131,8 @@ pub struct Scorer {
     sung: Vec<Sung>,
     /// Of `sung`, how many had their hint.
     hinted: usize,
+    /// How the last phrase was judged.
+    phrase: String,
     /// When the song has words, in its milliseconds, if that is known.
     parts: Option<Vec<(u64, u64)>>,
     melody: Melody,
@@ -157,6 +159,7 @@ impl Default for Scorer {
             ahead: VecDeque::new(),
             sung: Vec::new(),
             hinted: 0,
+            phrase: String::new(),
             parts: None,
             melody: Melody::default(),
             cut: i64::MIN,
@@ -525,8 +528,14 @@ impl Scorer {
             return None;
         }
         let hint = rating::hint(&mut self.sung, self.hinted, self.original.key.as_ref());
+        self.phrase = rating::describe(&self.sung, self.hinted);
         self.hinted = self.sung.len();
         hint
+    }
+
+    /// How the phrase of the last hint was judged, for the log.
+    pub fn phrase(&self) -> &str {
+        &self.phrase
     }
 
     /// How it goes so far. `None` until there is enough to say something.
@@ -644,6 +653,17 @@ mod tests {
 
         let (rating, hint) = score(&vec![0.0; 30 * RATE]);
         assert_eq!((rating, hint), (None, Hint::Quiet));
+    }
+
+    #[test]
+    fn says_how_a_phrase_was_judged() {
+        let mut scorer = Scorer::default();
+        run(&mut scorer, &sing(30, |p| p), &sing(30, |p| p - 12.0));
+        let phrase = scorer.phrase();
+        assert!(
+            phrase.contains("0 ms late") && phrase.contains("(-12)"),
+            "{phrase}"
+        );
     }
 
     #[test]

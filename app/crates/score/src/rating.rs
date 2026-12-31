@@ -236,6 +236,33 @@ pub fn rate(sung_notes: &[Sung]) -> Option<Rating> {
     })
 }
 
+/// What the notes of a phrase were compared with, for the log: how late they were
+/// taken to be, and for each how many semitones off it was with and without
+/// regard to the octave.
+pub fn describe(sung: &[Sung], from: usize) -> String {
+    let late = lateness(&sung[sung.len().saturating_sub(40)..]);
+    let phrase = &sung[from..];
+    let (points, share) = compare(phrase, late);
+    let ms = late * crate::pitch::HOP * 1000 / crate::pitch::RATE;
+    let mut text = format!(
+        "{:.0}% of the points, {:.0}% heard, {ms} ms late, semitones off:",
+        points * 100.0,
+        share * 100.0
+    );
+    for note in phrase {
+        let part = &note.heard[SLACK + late..][..note.length()];
+        let mut away: Vec<f32> = part.iter().filter(|p| !p.is_nan()).copied().collect();
+        text += &match note.off(late) {
+            Some(off) if !away.is_empty() => {
+                format!(" {off:+.1} ({:+.0})", median(&mut away) - note.pitch)
+            }
+            Some(off) => format!(" {off:+.1}"),
+            None => " -".into(),
+        };
+    }
+    text
+}
+
 /// How the notes since `from` went.
 pub fn hint(sung: &mut [Sung], from: usize, key: Option<&Key>) -> Option<Hint> {
     sung[from].first = true;

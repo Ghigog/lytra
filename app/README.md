@@ -135,7 +135,7 @@ The same goes for turning vocal removal on and for going on after a pause.
 A song that ends by itself is heard to the end.
 
 **Log.** "Show log file" in the menu opens it. On the Mac it is `~/Library/Logs/com.ghigog.lytra/lytra.log`. It says what Lytra did,
-which songs played and how busy it was. It holds no sound.
+which songs played, how each sung phrase was judged and how busy it was. It holds no sound.
 
 ## Known limits
 

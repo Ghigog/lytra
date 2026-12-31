@@ -322,7 +322,10 @@ pub fn hear(app: &AppHandle, sound: Sound) {
                 state.load.add(began.elapsed());
                 if let Some(hint) = hint {
                     let score = scorer.rating().map(|r| r.score);
-                    log::line(&format!("singing: {hint:?}, {score:?} so far"));
+                    log::line(&format!(
+                        "singing: {hint:?}, {score:?} so far. {}",
+                        scorer.phrase()
+                    ));
                     state.view.score = score;
                     state.view.hint = Some(hint);
                     let _ = app.emit("singing", &state.view);
