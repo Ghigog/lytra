@@ -300,7 +300,8 @@ function showSinging({ on, score, hint, parts: sung }) {
   node.dataset.hint = hint ?? '';
   // The song before stays until there is something to say about this one.
   if (score != null || !on || hints[hint]) lastScore = null;
-  const idle = score != null ? '' : lastScore != null ? 'Last song' : 'Sing along';
+  // Before there is a score there is nothing to say: the microphone button shows that karaoke is on.
+  const idle = score == null && lastScore != null ? 'Last song' : '';
   setText($('score'), `${score ?? lastScore ?? '–'}%`);
   // With the notes above the words, the voice's own line says whether it is high or low.
   setText(node.lastElementChild, idle);

@@ -411,7 +411,7 @@ await check('karaoke shows the notes above the words of one line, and a rating t
   const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
   const stage = (await box('#stage')).left;
   await emit(page, 'singing', { on: true, score: null, hint: null });
-  assert.equal(await said(), 'Sing along');
+  assert.equal(await said(), '');
   await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
   assert.equal(await said(), '72%');
   await page.waitForTimeout(500);
@@ -543,7 +543,7 @@ await check('karaoke shows the notes above the words of one line, and a rating t
   await emit(page, 'singing', { on: true, score: null, hint: null });
   assert.equal(await said(), '92% Last song');
   await emit(page, 'singing', { on: true, score: null, hint: 'nice' });
-  assert.equal(await said(), 'Sing along');
+  assert.equal(await said(), '');
   await page.clock.fastForward(5000);
   assert.equal(await page.locator('#rating').isVisible(), true);
   await emit(page, 'song', song(9000));
