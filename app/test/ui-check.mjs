@@ -400,116 +400,136 @@ await check('the title section is as wide as its text, up to a limit', async () 
   await page.close();
 });
 
-await check('singing shows a score and hints, and a rating that goes away', async () => {
+await check('karaoke shows the notes above the words of one line, and a rating that goes away', async () => {
   const page = await open('', { tauri: true });
   await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines });
   await emit(page, 'song', song(9000, { playing: false }));
   const singing = page.locator('#singing');
+  const said = async () => (await singing.innerText()).replace(/\s+/g, ' ').trim();
   assert.equal(await singing.isVisible(), false);
-  await emit(page, 'singing', { on: true, score: null, hint: null });
-  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '–% Sing along');
-  await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
-  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '72% A bit low ↓');
+  assert.equal(await page.locator('#melody').isVisible(), false);
   const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
   const stage = (await box('#stage')).left;
-  const points = Array.from({ length: 60 }, (_, i) => [7 + i / 10, i % 20 < 3 ? null : 60 + (i % 7)]);
-  // As often as the app sends them.
-  const sung = points.slice(0, 28).flatMap(([t, p]) => [0, 1, 2, 3, 4].map((i) => [t + i / 50, p]));
-  assert.equal(await page.locator('#melody').isVisible(), false);
-  await emit(page, 'melody', { restart: true, now: 10, original: points, singer: sung.map(([t, p]) => [t, p && p - 12]) });
-  assert.equal(await page.locator('#melody').isVisible(), true);
-  // Between the song's name and the score, and as wide as that side.
-  const [artist, drawn, points_, side] = [await box('#artist'), await box('#melody'), await box('#singing'), await box('#song')];
-  assert.ok(artist.bottom - 5 <= drawn.top && drawn.bottom <= points_.top && points_.bottom <= side.bottom, JSON.stringify([artist, drawn, points_]));
-  assert.ok(Math.abs(drawn.width - side.width) < 1 && drawn.height > 36 && drawn.height < 56, JSON.stringify([drawn, side]));
-  assert.ok(await page.locator('.line.current').isVisible());
+  await emit(page, 'singing', { on: true, score: null, hint: null });
+  assert.equal(await said(), 'Sing along');
+  await emit(page, 'singing', { on: true, score: 72, hint: 'low' });
+  assert.equal(await said(), '72%');
+  await page.waitForTimeout(500);
+
+  // From the top: the song's name in one row with the score, the notes, the line that is sung, and the next one.
+  const line = sampleLines[2];
+  assert.equal(await currentLine(page), line.text);
+  const seen = await page.evaluate(() => [...document.querySelectorAll('.line')].filter((n) => n.style.opacity > 0).map((n) => {
+    const copy = n.cloneNode(true);
+    copy.querySelectorAll('.clip').forEach((clip) => clip.remove());
+    return copy.textContent;
+  }));
+  assert.deepEqual(seen, [line.text, sampleLines[3].text]);
+  const [title, artist, score, drawn, current] = [await box('#title'), await box('#artist'), await box('#score'), await box('#melody'), await box('.line.current')];
+  assert.ok(Math.abs(title.top - artist.top) < 6 && artist.left >= title.right - 24 && score.left > artist.right, JSON.stringify([title, artist, score]));
+  // The names have 12 px of room for their outline on each side.
+  assert.ok(title.left + 12 >= 58 && score.right <= 800 - 30, 'clear of the buttons in any corner');
+  assert.ok(title.bottom <= drawn.top + 1 && drawn.bottom <= current.top + 1 && drawn.height > 36, JSON.stringify([title, drawn, current]));
+  assert.ok((await box('.line.current .line-text')).height < 50, 'the line that is sung is on one row');
+
+  // A note for each word, at other heights, and the singer an octave lower all through.
+  const original = line.words.flatMap((word, i) => [
+    ...Array.from({ length: Math.round((word.endMs - word.startMs) / 20) }, (_, k) => [(word.startMs + k * 20) / 1000, 60 + (i % 3) * 2]),
+    [word.endMs / 1000, null],
+  ]);
+  const own = original.filter(([t, p]) => p !== null && t <= 9).map(([t, p]) => [t, p - 12]);
+  await emit(page, 'melody', { restart: true, now: 9, original, singer: [] });
   await page.waitForTimeout(150);
-  // An octave lower is right, so the singer's line is green.
-  const count = (r, g, b) => page.locator('#melody').evaluate((c, colour) => {
+  /** For each word, which colours are in the columns under its middle, and whether anything is drawn in the gap after it. */
+  const under = () => page.evaluate(() => {
+    const c = document.getElementById('melody'), left = c.getBoundingClientRect().left, scale = c.width / c.clientWidth;
     const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
     copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
-    const { data } = copy.getImageData(0, 0, c.width / 2 - 20, c.height);
-    let count = 0;
-    for (let i = 0; i < data.length; i += 4) count += colour.every((v, k) => data[i + k] === v);
-    return count;
-  }, [r, g, b]);
-  const green = await count(0x7d, 0xff, 0xb2);
-  assert.ok(green > 30, `${green}`);
-  assert.equal(await count(0xff, 0xb3, 0xdc), 0);
-  // A consonant does not break the line, a breath does. The dot is on the line for now.
-  const columns = async (hole, melody) => {
-    const steady = Array.from({ length: 160 }, (_, i) => [7.5 + i / 64, i >= 60 && i < 60 + hole ? null : 60]);
-    await emit(page, 'melody', { restart: true, now: 10, original: points.map(([t]) => [t, melody]), singer: steady });
-    await page.waitForTimeout(100);
-    return page.locator('#melody').evaluate((c) => {
-      const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
-      copy.drawImage(c, 0, 0);
-      const { data } = copy.getImageData(0, 0, c.width, c.height);
-      const filled = Array.from({ length: c.width }, (_, x) => Array.from({ length: c.height }, (_, y) => data[(y * c.width + x) * 4 + 3]).some((v) => v > 60));
-      const first = filled.indexOf(true, 19), dot = Math.round(19 + (c.width - 19) / 2) - 4; // right of the note names
-      const green = (x) => Array.from({ length: c.height }, (_, y) => (y * c.width + x) * 4).some((i) => data[i] === 0x7d && data[i + 1] === 0xff);
-      return { broken: filled.slice(first, dot).filter((v) => !v).length, dot: green(dot) };
-    });
-  };
-  assert.deepEqual(await columns(16, 72), { broken: 0, dot: true });
-  assert.ok((await columns(40, null)).broken > 5);
-  // A second voice is pink once it is held for a moment.
-  const harmony = points.map(([, p]) => p && [4, -3]);
-  const second = sung.map(([t, p]) => [t, p && p + 4]);
-  await emit(page, 'melody', { restart: true, now: 10, original: points, harmony, singer: second });
-  await page.waitForTimeout(100);
-  const pink = await count(0xff, 0xb3, 0xdc);
-  assert.ok(pink > 15, `${pink}`);
-  // Where the song has no words there is no line: here only until now, at 9 seconds.
-  const blue = () => count(0x5f, 0xb8, 0xe6);
-  assert.ok((await blue()) > 30);
-  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: [[9000, 20000]] });
-  await page.waitForTimeout(100);
-  assert.equal(await blue(), 0);
-  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
-  await page.waitForTimeout(100);
-  assert.ok((await blue()) > 30);
-  // In a break the line for now becomes a note, and the voice is not drawn.
-  const middle = () => page.locator('#melody').evaluate((c) => {
+    const { data } = copy.getImageData(0, 0, c.width, c.height);
+    const column = (x) => {
+      const at = Math.round((x - left) * scale), found = new Set();
+      for (let y = 0; y < c.height; y++) {
+        const i = (y * c.width + at) * 4;
+        if (data[i + 3] > 250) found.add(`#${[0, 1, 2].map((k) => data[i + k].toString(16).padStart(2, '0')).join('')}`);
+      }
+      return [...found];
+    };
+    const words = [...document.querySelectorAll('.line.current .word')].map((n) => n.getBoundingClientRect());
+    return words.map((word, i) => ({
+      note: column(word.left + word.width / 2),
+      gap: i + 1 < words.length ? column((word.right + words[i + 1].left) / 2).filter((colour) => ['#e9f3fd', '#5fdcff'].includes(colour)) : [],
+    }));
+  });
+  let notes = await under();
+  line.words.forEach((word, i) => {
+    // Sung words are blue, the others white.
+    const wanted = word.endMs <= 9000 ? '#5fdcff' : word.startMs >= 9000 ? '#e9f3fd' : null;
+    if (wanted) assert.ok(notes[i].note.includes(wanted), `${word.text}: ${notes[i].note}`);
+    assert.deepEqual(notes[i].gap, [], `after ${word.text}`);
+  });
+  // The singer's line is on them, and green: an octave lower is right.
+  await emit(page, 'melody', { restart: true, now: 9, original, singer: own });
+  await page.waitForTimeout(150);
+  notes = await under();
+  line.words.forEach((word, i) => assert.equal(notes[i].note.includes('#7dffb2'), word.endMs <= 9000, `${word.text}: ${notes[i].note}`));
+  const count = (...colour) => page.locator('#melody').evaluate((c, wanted) => {
     const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
     copy.drawImage(c, 0, 0);
-    const { data } = copy.getImageData(Math.floor(19 + (c.width - 19) / 2), 0, 1, c.height);
-    return Array.from({ length: c.height }, (_, y) => data[y * 4 + 3]).filter((v) => v > 240).length / c.height;
-  });
-  assert.ok((await middle()) > 0.7, `${await middle()}`);
-  const voice = points.map(([t]) => [t, 60]).filter(([t]) => t <= 10);
-  const during = async (parts) => {
-    await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts });
-    await emit(page, 'melody', { restart: true, now: 10, original: points.map(([t]) => [t, 60]), singer: voice });
-    await page.waitForTimeout(700);
-    return { line: (await middle()) > 0.7, voice: (await count(0x7d, 0xff, 0xb2)) + (await count(0xe9, 0xf3, 0xfd)) > 10 };
-  };
-  assert.deepEqual(await during([[0, 1000], [20000, 30000]]), { line: false, voice: false });
-  // The line is back shortly before the singing, and does not go for a short gap.
-  assert.deepEqual(await during([[0, 1000], [10500, 30000]]), { line: true, voice: false });
-  assert.deepEqual(await during([[0, 8500], [12000, 30000]]), { line: true, voice: true });
-  await emit(page, 'singing', { on: true, score: 72, hint: 'low', parts: null });
-  // Skipping forgets the rest of the melody.
-  await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
-  await page.waitForTimeout(100);
-  const ahead = await page.locator('#melody').evaluate((c) => {
-    const copy = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d');
-    copy.drawImage(c, 0, 0); // reading the page's own twice gives a warning
-    const { data } = copy.getImageData(c.width / 2 + 20, 0, c.width / 2 - 20, c.height);
-    return data.some((v) => v);
-  });
-  assert.equal(ahead, false);
-  // While the song is paused, the line stands still.
-  const half = points.map(([t, p]) => [t, t < 10 ? p : null]);
-  await emit(page, 'melody', { restart: true, now: 10, original: half, singer: [] });
+    const { data } = copy.getImageData(0, 0, c.width, c.height);
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) count += wanted.every((v, k) => data[i + k] === v) && data[i + 3] === 255;
+    return count;
+  }, colour);
+  // Other notes than the song's are orange.
+  await emit(page, 'melody', { restart: true, now: 9, original, singer: own.map(([t, p]) => [t, p + 3]) });
+  await page.waitForTimeout(150);
+  assert.ok((await count(0xff, 0xb0, 0x5c)) > 30 && (await count(0x7d, 0xff, 0xb2)) === 0);
+
+  // While the song is paused, all of it stands still. When it plays, only the mark and the colours move.
   const look = () => page.locator('#melody').evaluate((c) => c.toDataURL());
-  await page.waitForTimeout(100);
   const still = await look();
   await page.waitForTimeout(400);
   assert.equal(await look(), still);
   await emit(page, 'song', song(9000));
+  await emit(page, 'melody', { restart: true, now: 9, original, singer: [] });
   await page.waitForTimeout(400);
   assert.notEqual(await look(), still);
+  notes = await under();
+  assert.ok(notes.every(({ note }) => note.some((colour) => ['#e9f3fd', '#5fdcff'].includes(colour))), 'the notes are still above their words');
+  // Skipping forgets the rest of the melody.
+  await emit(page, 'song', song(9000, { playing: false }));
+  await emit(page, 'melody', { cut: 99, now: null, original: [], singer: [] });
+  await page.waitForTimeout(150);
+  assert.equal(await count(0xe9, 0xf3, 0xfd), 0);
+
+  // A line after a break is counted in with dots, and shown through the break.
+  const late = [sampleLines[0], { startMs: 20000, text: 'After a long break' }];
+  await emit(page, 'lyrics', { kind: 'synced', lines: late });
+  await emit(page, 'melody', { restart: true, now: 12, original: [[20, 60], [20.5, 60]], singer: [] });
+  await emit(page, 'song', song(12000, { playing: false }));
+  await page.waitForTimeout(500);
+  assert.equal(await currentLine(page), 'After a long break');
+  assert.equal(await count(0x5f, 0xdc, 0xff), 0);
+  await emit(page, 'song', song(18500, { playing: false }));
+  await emit(page, 'melody', { now: 18.5, original: [], singer: [] });
+  await page.waitForTimeout(300);
+  assert.ok((await count(0x5f, 0xdc, 0xff)) > 40, 'two dots are lit');
+
+  // Lyrics without times: the notes move past above them.
+  await emit(page, 'lyrics', { kind: 'plain', text: 'Some words\nwithout times' });
+  await page.waitForTimeout(150);
+  const [moving, words] = [await box('#melody'), await box('#plain')];
+  assert.ok(await page.locator('#melody').isVisible() && moving.bottom <= words.top + 1, JSON.stringify([moving, words]));
+  await emit(page, 'lyrics', { kind: 'synced', lines: sampleLines });
+
+  // A low window has room for the two lines only.
+  await page.setViewportSize({ width: 420, height: 120 });
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#melody').isVisible(), false);
+  const low = await page.evaluate(() => [...document.querySelectorAll('.line')].filter((n) => n.style.opacity > 0).map((n) => n.getBoundingClientRect().toJSON()));
+  assert.ok(low.length === 2 && low[0].top >= (await box('#title')).bottom - 1 && low[1].bottom <= 120, JSON.stringify(low));
+  await page.setViewportSize({ width: 800, height: 180 });
+  await page.waitForTimeout(300);
   await emit(page, 'song', song(9400, { playing: false }));
   await page.clock.install();
   await emit(page, 'rating', { title: 'Tide', score: 86, pitch: 91, sung: 94 });
@@ -521,9 +541,9 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.equal(await page.locator('#rating-detail').textContent(), 'Tide: 91% in tune + 6% harmony. You sang 94% of it.');
   // It covers the lyrics only until something plays.
   await emit(page, 'singing', { on: true, score: null, hint: null });
-  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '92% Last song');
+  assert.equal(await said(), '92% Last song');
   await emit(page, 'singing', { on: true, score: null, hint: 'nice' });
-  assert.equal((await singing.innerText()).replace(/\s+/g, ' ').trim(), '–% Nice');
+  assert.equal(await said(), 'Sing along');
   await page.clock.fastForward(5000);
   assert.equal(await page.locator('#rating').isVisible(), true);
   await emit(page, 'song', song(9000));

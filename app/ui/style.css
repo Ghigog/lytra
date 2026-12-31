@@ -120,16 +120,6 @@ html, body {
   text-overflow: ellipsis;
 }
 
-/* the original's melody and the singer's, between the song's name and the score */
-#melody {
-  display: none;
-  width: 100%;
-  height: calc(var(--title) * 2.6);
-  margin-top: 5px;
-}
-body.melody #melody { display: block; }
-body.melody #title { -webkit-line-clamp: 2; }
-
 /* The song stays below the karaoke button in every corner, so it never moves when the buttons do. In a low window the
    melody gives way. */
 body.can-sing #song { flex-direction: column; align-items: flex-start; }
@@ -137,14 +127,9 @@ body.can-sing #song::before { content: ""; flex: 1 1 0; min-height: 15px; }
 body.can-sing #song::after { content: ""; flex: 1 1 0; }
 body.can-sing #meta { display: flex; flex-direction: column; max-width: 100%; min-height: 0; flex: 0 1 auto; }
 body.can-sing #meta > * { flex: none; }
-body.can-sing #melody { flex: 0 1 calc(var(--title) * 4.6); height: auto; min-height: calc(var(--title) * 1.9); }
 @media (max-height: 145px) {
   body.can-sing.noted #title { -webkit-line-clamp: 1; }
 }
-@media (max-height: 210px) {
-  body.can-sing.melody #title { -webkit-line-clamp: 1; } /* the note names need the room */
-}
-
 /* how the singing goes: a small glass bead with the score, then a hint */
 #singing {
   display: flex;
@@ -159,7 +144,7 @@ body.can-sing #melody { flex: 0 1 calc(var(--title) * 4.6); height: auto; min-he
   color: var(--ink);
   --bead: #3567c4;
 }
-#singing[hidden], body.noted #singing { display: none; }
+#singing[hidden], body.noted #singing, #score[hidden], #tick[hidden] { display: none; }
 #karaoke-note {
   max-width: 16em;
   margin-top: 5px;
@@ -184,6 +169,64 @@ body.can-sing #melody { flex: 0 1 calc(var(--title) * 4.6); height: auto; min-he
 @media (max-width: 560px) {
   #glass { grid-template-columns: fit-content(31%) minmax(0, 1fr); }
   #title { -webkit-line-clamp: 2; }
+}
+
+/* ---- karaoke: the song's name in a row, then the notes right above the line that is sung, then the next line ---- */
+
+body.melody #glass {
+  --lyric: clamp(16px, min(19vh, 4.4vw), 64px);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 2px;
+  /* a little darker, so that the words hold up over a white window */
+  background: linear-gradient(rgb(8 22 46 / .2), rgb(8 22 46 / .2)), linear-gradient(172deg, rgb(235 248 255 / .07), rgb(200 228 250 / .09));
+}
+/* The row keeps clear of the buttons in every corner, so it never moves when they do. */
+body.melody #song { display: block; padding: 0 10px 0 24px; }
+body.melody #song::before, body.melody #song::after { content: none; }
+body.melody #meta { display: flex; flex-direction: row; align-items: baseline; gap: .5em; max-width: none; }
+body.melody :is(#title, #artist, #karaoke-note) {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-top: 0;
+  font-size: clamp(11px, min(7.6vh, 1.8vw), 16px);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.melody #artist { flex-shrink: 3; }
+body.melody #singing { flex: none; width: auto; margin: 0 0 0 auto; font-size: clamp(11px, min(7.6vh, 1.8vw), 16px); --bead: #2a55a8; }
+#tick { font-style: normal; font-weight: 800; color: #7dffb2; }
+
+#stage > #melody { display: none; }
+body.melody #stage { display: flex; flex-direction: column; justify-content: center; }
+body.melody #stage::before { display: none; }
+body.melody #stage > #melody {
+  display: block;
+  position: relative;
+  inset: auto;
+  flex: 0 1 calc(var(--lyric) * 2);
+  min-height: 0;
+  width: calc(100% + 2 * var(--glow));
+  margin: 0 calc(-1 * var(--glow));
+}
+body.melody[data-state="synced"] #stage > #lines {
+  position: relative;
+  inset: auto;
+  flex: none;
+  height: calc(var(--lyric) * 2.3);
+  margin: 0 calc(-1 * var(--glow));
+}
+/* Without timed lyrics the notes move past above whatever there is to show. */
+body.melody:not([data-state="synced"]) #stage { justify-content: flex-start; }
+body.melody:not([data-state="synced"]) #stage > :is(#plain, #notice, #help) { top: calc(var(--lyric) * 2); }
+body:is(.rated, .waiting) #stage > #melody { opacity: 0; }
+/* A low window has room for the two lines only. */
+@media (max-height: 145px) {
+  body.melody[data-state="synced"] #stage > #melody { display: none; }
+  body.melody #stage { justify-content: center; }
 }
 
 /* a thin glass seam between the two halves */
