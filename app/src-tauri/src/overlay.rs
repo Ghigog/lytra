@@ -292,7 +292,9 @@ fn check(app: &AppHandle) -> bool {
         }
     }
     let busy = inner.moving_until.is_some() || inner.resize.is_some();
-    if !busy && is_lost(&window, &mut inner, now) {
+    let near = x > -NEAR && y > -NEAR && x < rect.width + NEAR && y < rect.height + NEAR;
+    // Not next to the cursor, where a drag may be about to begin.
+    if !busy && !near && is_lost(&window, &mut inner, now) {
         drop(inner); // see above
         crate::log::line("overlay: the handle was off every screen, bringing the window back");
         place(&window);
@@ -313,7 +315,7 @@ fn check(app: &AppHandle) -> bool {
     {
         inner.lets_clicks_through = Some(!clickable);
     }
-    busy || (x > -NEAR && y > -NEAR && x < rect.width + NEAR && y < rect.height + NEAR)
+    busy || near
 }
 
 fn window_rect(window: &WebviewWindow) -> Option<Rect> {
