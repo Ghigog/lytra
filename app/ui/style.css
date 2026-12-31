@@ -130,6 +130,18 @@ html, body {
 body.melody #melody { display: block; }
 body.melody #title { -webkit-line-clamp: 2; }
 
+/* The song stays below the karaoke button in every corner, so it never moves when the buttons do. In a low window the
+   melody gives way. */
+body.can-sing #song { flex-direction: column; align-items: flex-start; }
+body.can-sing #song::before { content: ""; flex: 1 1 0; min-height: 15px; }
+body.can-sing #song::after { content: ""; flex: 1 1 0; }
+body.can-sing #meta { display: flex; flex-direction: column; max-width: 100%; min-height: 0; flex: 0 1 auto; }
+body.can-sing #meta > * { flex: none; }
+body.can-sing #melody { flex: 0 1 calc(var(--title) * 2.6); height: auto; min-height: calc(var(--title) * 1.9); }
+@media (max-height: 145px) {
+  body.can-sing:is(.melody, .noted) #title { -webkit-line-clamp: 1; }
+}
+
 /* how the singing goes: a small glass bead with the score, then a hint */
 #singing {
   display: flex;
@@ -382,8 +394,6 @@ body[data-corner="topLeft"] #karaoke { top: 0; left: 28px; }
 body[data-corner="topRight"] #karaoke { top: 28px; right: 0; }
 body[data-corner="bottomRight"] #karaoke { bottom: 0; right: 28px; }
 body[data-corner="bottomLeft"] #karaoke { bottom: 28px; left: 0; }
-/* It must not cover the song's name. */
-body.can-sing[data-corner="topLeft"] #glass { padding-left: 58px; }
 #karaoke span {
   width: 21px;
   height: 21px;

@@ -268,6 +268,18 @@ await check('the karaoke button follows the handle, and says what it waits for',
     const [handle, next] = [await box('#handle'), await box('#karaoke')];
     assert.deepEqual([next.x - handle.x, next.y - handle.y, next.width], [x, y, 28], corner);
   }
+  for (const height of [120, 180]) {
+    await page.setViewportSize({ width: 800, height });
+    const places = new Set();
+    for (const corner of ['topRight', 'bottomRight', 'bottomLeft', 'topLeft']) {
+      await emit(page, 'overlay', { corner, resizing: false });
+      await page.waitForTimeout(100);
+      const [title, stage] = [await box('#title'), await box('#stage')];
+      places.add([title.x, title.y, stage.x, stage.y].join());
+      assert.ok(title.y >= 26.5, `the title is under the buttons in a window of ${height}`);
+    }
+    assert.equal(places.size, 1, 'the text moves with the buttons');
+  }
   await button.click();
   assert.ok(await page.evaluate(() => window.__calls.some(([command]) => command === 'toggle_karaoke')));
   await karaoke('downloading', { percent: 45 });
