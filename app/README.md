@@ -97,7 +97,8 @@ fails if Lytra is missing from any frame. This uses private macOS functions, lik
   (SwiftF0; `model/export.py` made the model file) and compares them note by note. Any octave is right, and being up to half a
   second late throughout costs nothing. A quarter of a semitone off gets full points, 1.1 semitones none.
 - While it is on, the sound waits another 2 seconds, so that the melody can be shown before it is heard (`melodyAhead` in
-  `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. Short consonants do not
+  `vocals/main.swift`). The `melody` event carries both pitch lines, and `ui/melody.js` draws them. What is sung more than 17 semitones from the middle of the person's own
+  voice (`OWN_RANGE`), or leaps away for less than 0.12 seconds, is a hiss or a click and is left out. Short consonants do not
   break the singer's line, and octaves that were mistaken for a moment are put right in both. A stretch of singing is shown in
   one octave from end to end, so that every step in it looks as large as it was. The singer's own pitch is
   first guessed about 0.1 seconds late (`soon`), and sure 0.2 seconds after that.

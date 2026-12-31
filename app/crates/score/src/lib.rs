@@ -37,6 +37,14 @@ const FAINT_DB: f32 = 35.0;
 /// How sure it must be that somebody begins to sing, and goes on with the same note.
 const BEGINS: f32 = 0.5;
 const GOES_ON: f32 = 0.3;
+/// Semitones from the middle of a person's own voice beyond which it is no voice:
+/// an "s" can look like a note three octaves up. Known from this many of the
+/// last frames, about 15 seconds of singing, once there are a few.
+const OWN_RANGE: f32 = 17.0;
+/// The notes that people sing at all, from C2 to D6.
+const SUNG: std::ops::RangeInclusive<f32> = 36.0..=86.0;
+const OWN_FRAMES: usize = 940;
+const OWN_LEAST: usize = 90;
 /// Echo cancelling works in steps of 10 ms.
 const STEP: usize = RATE / 100;
 /// How fast the sound changes between with and without the canceller, per sample.
@@ -116,6 +124,8 @@ struct Singer {
     waiting: Vec<f32>,
     /// Pitch of each frame, not a number where nobody sings.
     frames: Vec<f32>,
+    /// The last pitches, also those too far from the others.
+    own: VecDeque<f32>,
     line: Line,
 }
 
@@ -308,7 +318,30 @@ impl Singer {
             room: Room::default(),
             waiting: Vec::new(),
             frames: Vec::new(),
+            own: VecDeque::new(),
             line: Line::new(2),
+        }
+    }
+
+    /// The middle of the person's voice, if known.
+    fn middle(&self) -> Option<f32> {
+        let mut all: Vec<f32> = self.own.iter().copied().collect();
+        all.sort_unstable_by(f32::total_cmp);
+        (all.len() >= OWN_LEAST).then(|| all[all.len() / 2])
+    }
+
+    /// Learns the person's voice from new frames, of which the first is number `first`.
+    fn learn(&mut self, first: usize, frames: &[Frame]) {
+        for (n, frame) in (first..).zip(frames) {
+            if frame.confidence >= BEGINS
+                && SUNG.contains(&frame.pitch)
+                && self.room.has_voice(n * HOP / STEP)
+            {
+                self.own.push_back(frame.pitch);
+            }
+        }
+        while self.own.len() > OWN_FRAMES {
+            self.own.pop_front();
         }
     }
 
@@ -316,12 +349,16 @@ impl Singer {
     fn pitches(&self, first: usize, frames: &[Frame]) -> Vec<Option<f32>> {
         let last = first.checked_sub(1).and_then(|n| self.frames.get(n));
         let mut before = last.copied().filter(|p| !p.is_nan());
+        let middle = self.middle();
         (first..)
             .zip(frames)
             .map(|(n, f)| {
                 let goes_on = before.is_some_and(|p| (p - f.pitch).abs() < 1.5);
                 let least = if goes_on { GOES_ON } else { BEGINS };
-                let there = f.confidence >= least && self.room.has_voice(n * HOP / STEP);
+                let there = f.confidence >= least
+                    && SUNG.contains(&f.pitch)
+                    && middle.is_none_or(|m| (f.pitch - m).abs() <= OWN_RANGE)
+                    && self.room.has_voice(n * HOP / STEP);
                 before = there.then_some(f.pitch);
                 before
             })
@@ -460,6 +497,7 @@ impl Scorer {
         self.singer.waiting = rest.to_vec();
         let frames = self.singer.stream.push(&voice);
         let first = self.singer.frames.len();
+        self.singer.learn(first, &frames);
         let pitches = self.singer.pitches(first, &frames);
         let voiced = pitches.iter().flatten().count();
         self.singer.voiced.0 += voiced;
@@ -653,6 +691,28 @@ mod tests {
 
         let (rating, hint) = score(&vec![0.0; 30 * RATE]);
         assert_eq!((rating, hint), (None, Hint::Quiet));
+    }
+
+    #[test]
+    fn what_is_far_from_the_own_voice_is_not_sung() {
+        let mut scorer = Scorer::default();
+        // Three octaves up for a moment, as a hiss may look, and one octave up, as people sing.
+        let mut singer = sing(20, |p| p - 12.0);
+        singer[8 * RATE..9 * RATE].copy_from_slice(&sing(20, |p| p + 24.0)[8 * RATE..9 * RATE]);
+        singer[12 * RATE..13 * RATE].copy_from_slice(&sing(20, |p| p)[12 * RATE..13 * RATE]);
+        run(&mut scorer, &sing(20, |p| p), &singer);
+        let line = scorer.melody().singer;
+        let shown = |from: f32| {
+            let part = line.iter().filter(|p| p.0 > from + 0.2 && p.0 < from + 0.8);
+            part.filter(|p| p.1.is_some()).count()
+        };
+        assert_eq!(shown(8.0), 0);
+        assert!(
+            shown(7.0) > 12 && shown(12.0) > 12,
+            "{} {}",
+            shown(7.0),
+            shown(12.0)
+        );
     }
 
     #[test]

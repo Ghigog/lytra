@@ -413,8 +413,10 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   const box = (selector) => page.locator(selector).evaluate((n) => n.getBoundingClientRect().toJSON());
   const stage = (await box('#stage')).left;
   const points = Array.from({ length: 60 }, (_, i) => [7 + i / 10, i % 20 < 3 ? null : 60 + (i % 7)]);
+  // As often as the app sends them.
+  const sung = points.slice(0, 28).flatMap(([t, p]) => [0, 1, 2, 3, 4].map((i) => [t + i / 50, p]));
   assert.equal(await page.locator('#melody').isVisible(), false);
-  await emit(page, 'melody', { restart: true, now: 10, original: points, singer: points.slice(0, 28).map(([t, p]) => [t, p && p - 12]) });
+  await emit(page, 'melody', { restart: true, now: 10, original: points, singer: sung.map(([t, p]) => [t, p && p - 12]) });
   assert.equal(await page.locator('#melody').isVisible(), true);
   // Between the song's name and the score, and as wide as that side.
   const [artist, drawn, points_, side] = [await box('#artist'), await box('#melody'), await box('#singing'), await box('#song')];
@@ -453,7 +455,7 @@ await check('singing shows a score and hints, and a rating that goes away', asyn
   assert.ok((await columns(40, null)).broken > 5);
   // A second voice is pink once it is held for a moment.
   const harmony = points.map(([, p]) => p && [4, -3]);
-  const second = points.slice(0, 28).map(([t, p]) => [t, p && p + 4]);
+  const second = sung.map(([t, p]) => [t, p && p + 4]);
   await emit(page, 'melody', { restart: true, now: 10, original: points, harmony, singer: second });
   await page.waitForTimeout(100);
   const pink = await count(0xff, 0xb3, 0xdc);

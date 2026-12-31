@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMelody } from '../ui/melody.js';
+import { calm, createMelody } from '../ui/melody.js';
 
 /** Plays both lines and returns, for each moment, how high the dot is and the notes that are named, in pixels. */
 function play(original, singer, seconds) {
@@ -53,4 +53,13 @@ test('the voice is on the line of the note that it sings', () => {
   // A tone is as high before the leap as after it.
   const { names } = at(looks, 6.8);
   assert.ok(Math.abs((names.get('C') - names.get('A')) / 9 - (at(looks, 3.8).names.get('C') - at(looks, 3.8).names.get('D')) / 2) < 0.5);
+});
+
+test('blips are left out, short notes and slides are not', () => {
+  const points = (...parts) => parts.flatMap(([from, seconds, pitch]) => Array.from({ length: Math.round(seconds / 0.016) }, (_, i) => [from + i * 0.016, pitch]));
+  const pitches = (list) => [...new Set(calm(list).map((p) => p[1]))];
+  assert.deepEqual(pitches(points([0, 1, 60], [1, 0.08, 72], [1.08, 1, 62])), [60, 62]);
+  assert.deepEqual(pitches(points([0, 1, 60], [1, 0.2, 72], [1.2, 1, 62])), [60, 72, 62]);
+  assert.deepEqual(pitches(points([0, 1, 60], [1, 0.08, 63], [1.08, 1, 66])), [60, 63, 66]);
+  assert.deepEqual(pitches(points([0, 0.08, 60])), [60]);
 });

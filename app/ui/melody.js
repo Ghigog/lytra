@@ -13,6 +13,10 @@ const GLIDE = 0.05;
 const SLIP = 1, SLIP_AT_END = 0.35, WIDE = 10;
 /** The same for whoever sings along, who may well leap an octave for a moment. */
 const OWN_SLIP = 0.5;
+/** What leaps away for less than this many seconds is a hiss or a click, not a note. */
+const BLIP = 0.12;
+/** The view goes along with the singer only when they hold a note for about this long, in seconds. */
+const HELD_NOTE = 0.6;
 /** Semitones from the melody at which another octave is shown for the next stretch of singing. */
 const FAR = 8;
 /** Seconds that are remembered, longer than most people sing without a breath. */
@@ -86,6 +90,21 @@ export function tidy(points, longest = SLIP) {
   return points.map((point) => (moved.has(point) ? [point[0], point[1] + moved.get(point), ...point.slice(2)] : point));
 }
 
+/** The points without moments that leap away and end at once. */
+export function calm(points) {
+  const kept = [];
+  for (let from = 0; from < points.length; ) {
+    let to = from + 1;
+    while (to < points.length && points[to][0] - points[to - 1][0] <= 0.05 && Math.abs(points[to][1] - points[to - 1][1]) < 4) to++;
+    const next = points[to], before = kept.at(-1);
+    const away = (other, own) => other && Math.abs(other[0] - own[0]) <= BRIDGE && Math.abs(other[1] - own[1]) >= 4;
+    const short = points[to - 1][0] - points[from][0] < BLIP;
+    if (!short || !(away(before, points[from]) || away(next, points[to - 1]))) kept.push(...points.slice(from, to));
+    from = to;
+  }
+  return kept;
+}
+
 /** `sings(ahead)` tells whether the song has words `ahead` seconds from now, and `rests(ahead)` whether it has a long break. */
 export function createMelody(canvas, sings = () => true, rests = () => false) {
   const context = canvas.getContext('2d');
@@ -97,7 +116,7 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
   let start = null; // what performance.now() is at 0 seconds
   let timer = null;
   let paused = false;
-  let calm = 0; // how much of a break it is, 0 to 1
+  let resting = 0; // how much of a break it is, 0 to 1
   let held = null; // where it stands still, in seconds
 
   let notes = []; // the melody's in the last minute
@@ -127,8 +146,9 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
         const [least, most] = [high - room, low + room];
         wanted = Math.max(least, Math.min(most, wanted));
         // And the singer too, if there is room for both.
-        const own = dot && sung.at(-1)?.[1];
-        if (own) wanted = Math.max(least, Math.min(most, Math.max(own - room, Math.min(own + room, wanted))));
+        const held = sung.filter(([t]) => t > now - HELD_NOTE).map((p) => p[1]).sort((a, b) => a - b);
+        const own = held[held.length >> 1];
+        if (dot && held.length * 0.016 > HELD_NOTE / 2 && held.at(-1) - held[0] < 5) wanted = Math.max(least, Math.min(most, Math.max(own - room, Math.min(own + room, wanted))));
       }
     }
     if (wanted !== null) middle = middle === null ? wanted : middle + (wanted - middle) * step(MOVE);
@@ -170,7 +190,7 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
   /** Puts the singer's points near the melody, as any octave counts, and gives them colours. */
   function place(points) {
     const now = held ?? performance.now() / 1000 - start;
-    const all = tidy(points, OWN_SLIP).map(([t, pitch]) => {
+    const all = tidy(calm(points), OWN_SLIP).map(([t, pitch]) => {
       const { near, apart, beside } = compare(t, pitch, now);
       return { t, pitch, near, apart, beside, by: null };
     });
@@ -255,7 +275,7 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
 
   /** The mark for now: a line, or in a break a soft glow with a note in it. */
   function mark(x, height, time) {
-    const sharp = 1 - calm;
+    const sharp = 1 - resting;
     context.globalAlpha = sharp;
     for (const [style, wide] of [['rgb(11 37 69 / .7)', 4], ['#fff', 2]]) {
       context.lineWidth = wide;
@@ -266,23 +286,23 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
       context.stroke();
     }
     context.globalAlpha = 1;
-    if (!calm) return;
+    if (!resting) return;
     // WebKit has no blur for canvases, so this is the line blurred by hand.
     context.save();
     context.translate(x, height / 2);
-    context.scale(2 + height * 0.22 * calm, height / 2);
+    context.scale(2 + height * 0.22 * resting, height / 2);
     const glow = context.createRadialGradient(0, 0, 0, 0, 0, 1);
-    for (const [at, alpha] of [[0, 0.5], [0.4, 0.28], [1, 0]]) glow.addColorStop(at, `rgb(255 255 255 / ${alpha * calm})`);
+    for (const [at, alpha] of [[0, 0.5], [0.4, 0.28], [1, 0]]) glow.addColorStop(at, `rgb(255 255 255 / ${alpha * resting})`);
     context.fillStyle = glow;
     context.fillRect(-1, -1, 2, 2);
     context.restore();
 
     context.save();
-    const size = height * 0.6 * (0.7 + 0.3 * calm);
+    const size = height * 0.6 * (0.7 + 0.3 * resting);
     context.translate(x, height / 2 + Math.sin(time * 2.4) * height * 0.04);
     context.rotate(Math.sin(time * 1.2) * 0.1);
     context.scale(size, size);
-    context.globalAlpha = calm;
+    context.globalAlpha = resting;
     const note = new Path2D();
     note.ellipse(-0.12, 0.33, 0.19, 0.14, -0.35, 0, 7);
     const stem = new Path2D('M.03 .3 V-.46 C.08 -.24 .34 -.2 .25 .1');
@@ -347,7 +367,7 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
 
     // The line is back when the melody comes into view, which is the time to get ready.
     const rest = rests(0) && rests(AHEAD);
-    calm = Math.min(1, Math.max(0, calm + (rest ? passed : -passed) / CALM));
+    resting = Math.min(1, Math.max(0, resting + (rest ? passed : -passed) / CALM));
     mark(x(now), height, time);
 
     // In a break there is nothing to compare a voice with.
@@ -456,7 +476,7 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
       used = new Set();
       bright.clear();
       start = middle = wanted = timer = held = dot = null;
-      calm = 0;
+      resting = 0;
     },
   };
 }
