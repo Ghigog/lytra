@@ -111,7 +111,8 @@ fails if Lytra is missing from any frame. This uses private macOS functions, lik
   and the line for now blurs into a musical note until 2 seconds before the singing goes on.
 - While the song is paused, the microphone is ignored and the pitch lines stand still.
 - A semitone always has the same height, and the view moves up or down only when the melody would leave it. An arrow stands
-  for a voice that is beyond it. The melody is drawn as a bar for each note (`notesOf` in `ui/melody.js`), white, and blue once sung.
+  for a voice that is beyond it. The melody is drawn as a bar for each note (`notesOf` in `ui/melody.js`), white, and blue once sung. A bar has the shape
+  that the voice gives it (`shapeOf`): flat when held, with its bends and vibrato, and thin lines for the slides between notes.
   The singer's line is green on the note or on a second voice, and orange off it.
 - With timed lyrics, karaoke shows one line at a time (`phraseToShow` in `ui/timeline.js`): its notes stand still right above its
   words, a mark for now goes across, and the next line is below. A line after 4 seconds without words is counted in with three

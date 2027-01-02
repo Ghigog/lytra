@@ -1,5 +1,5 @@
-// Draws the original singer's melody as a bar for each note, and the voice of
-// whoever sings along on top of it. With timed lyrics it shows one line of them
+// Draws the original singer's melody as a bar for each note, in the shape that the
+// voice gives it, and the voice of whoever sings along on top of it. With timed lyrics it shows one line of them
 // at a time, standing still, while a mark for now goes across. Otherwise the
 // notes move past the mark.
 
@@ -135,6 +135,45 @@ export function notesOf(points) {
   }
   end();
   return notes;
+}
+
+/**
+ * Within a note, less than this many semitones is how the measuring trembles and is drawn flat, and the pitch is
+ * evened out over this many seconds on each side. A bend, a vibrato or a run is wider and slower than both.
+ */
+const STILL = 0.12, EVEN = 0.045;
+
+/**
+ * What the voice does in each of `notes` and between them: `{ notes, slides }`, each a list of
+ * lines of `[seconds, semitones]`. A held note comes out flat, and a bend, a vibrato or
+ * a run keeps its shape. Slides are the ways from one note to the next.
+ */
+export function shapeOf(points, notes) {
+  const lines = notes.map(() => []), slides = [];
+  let k = 0, slide = null, last = null;
+  for (const [t, pitch] of points) {
+    if (pitch === null || (last && t - last[0] > 0.06)) slide = last = null;
+    if (pitch === null) continue;
+    while (k < notes.length && t > notes[k].to) k++;
+    const note = notes[k];
+    let point = [t, pitch];
+    if (note && t >= note.from) {
+      const off = pitch - note.pitch;
+      point = [t, note.pitch + Math.sign(off) * Math.max(0, Math.abs(off) - STILL)];
+      lines[k].push(point);
+      if (slide) slide.push(point);
+      slide = null;
+    } else {
+      if (!slide) slides.push((slide = last ? [last] : []));
+      slide.push(point);
+    }
+    last = point;
+  }
+  const even = (line) => line.map(([t]) => {
+    const near = line.filter(([other]) => Math.abs(other - t) <= EVEN);
+    return [t, near.reduce((sum, point) => sum + point[1], 0) / near.length];
+  });
+  return { notes: lines.map(even), slides: slides.filter((line) => line.length > 1) };
 }
 
 /** The points without moments that leap away and end at once. */
@@ -359,22 +398,18 @@ export function createMelody(canvas, sings = () => true, rests = () => false, pa
       }
       context.stroke();
     };
-    const bar = ({ from, to, pitch }, style, around = 0) => {
-      const [a, b] = [x(from), x(to)];
-      if (Math.abs(b - a) < 2) return;
-      context.fillStyle = style;
-      context.beginPath();
-      context.roundRect(Math.min(a, b) - around, y(pitch) - thick / 2 - around, Math.abs(b - a) + 2 * around, thick + 2 * around, thick / 2 + around);
-      context.fill();
-    };
-
     const [first, end] = shown ? [now + shown.from - 0.05, now + shown.to + 0.05] : [now - BEHIND - 0.1, now + AHEAD + 0.1];
     const visible = original.filter(([t]) => t > first && t < end)
       .map((p) => (p[1] === null || sings(p[0] - now) ? p : [p[0], null]));
-    const bars = notesOf(visible);
-    for (const note of bars) bar(note, 'rgb(11 37 69 / .8)', 1.5);
-    for (const note of bars) bar(note, FREE);
-    for (const note of bars) if (note.from < now) bar({ ...note, to: Math.min(note.to, now) }, SUNG);
+    // Each note as the voice sings it, thick, and the ways between them thin. Too narrow to see is left out.
+    const wide = (points) => points.length > 1 && Math.abs(x(points.at(-1)[0]) - x(points[0][0])) >= 2;
+    const shape = shapeOf(visible, notesOf(visible));
+    const past = (points) => points.filter(([t]) => t <= now);
+    for (const [lines, width] of [[shape.slides.filter(wide), thick * 0.35], [shape.notes.filter(wide), thick]]) {
+      for (const points of lines) line(points, width + 3, 'rgb(11 37 69 / .8)');
+      for (const points of lines) line(points, width, FREE);
+      for (const points of lines) if (past(points).length > 1) line(past(points), width, SUNG);
+    }
 
     // The line is back when the melody comes into view, which is the time to get ready.
     const rest = rests(0) && rests(AHEAD);

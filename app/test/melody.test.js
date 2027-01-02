@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calm, createMelody, notesOf } from '../ui/melody.js';
+import { calm, createMelody, notesOf, shapeOf } from '../ui/melody.js';
 
 /** Plays both lines and returns, for each moment, how high the dot is and where the bars of the notes are, in pixels. */
 function play(original, singer, seconds) {
@@ -11,7 +11,14 @@ function play(original, singer, seconds) {
   for (const [name, value] of Object.entries(stub)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   let bars = [];
   let dot = null;
-  const calls = { arc: (x, y) => (dot = y), roundRect: (x, y, w, h) => bars.push({ x, w, y: y + h / 2 }), createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
+  let path = [];
+  // A note is a thick white line.
+  const stroke = () => {
+    if (context.strokeStyle !== '#e9f3fd' || context.lineWidth < 5 || !path.length) return;
+    const xs = path.map((p) => p[0]), ys = path.map((p) => p[1]);
+    bars.push({ x: Math.min(...xs), w: Math.max(...xs) - Math.min(...xs), y: ys.reduce((a, b) => a + b) / ys.length });
+  };
+  const calls = { arc: (x, y) => (dot = y), beginPath: () => (path = []), moveTo: (x, y) => path.push([x, y]), lineTo: (x, y) => path.push([x, y]), stroke, createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
   const context = new Proxy({}, { get: (t, k) => calls[k] ?? t[k] ?? (() => {}), set: (t, k, v) => ((t[k] = v), true) });
   const melody = createMelody({ getContext: () => context, clientWidth: 300, clientHeight: 260 });
   const looks = [];
@@ -73,13 +80,37 @@ test('a held note is one bar, however it trembles, and a slide is none', () => {
   assert.ok(notes[0].from === 0 && notes[0].to < 1.05 && notes[1].from > 1 && notes[1].to > 1.95, JSON.stringify(notes));
 });
 
+test('a held note is drawn flat, and a bend keeps its shape', () => {
+  const points = [];
+  for (let t = 0; t < 1; t += 0.016) points.push([t, 60 + 0.1 * Math.sin(t * 190)]); // trembling
+  for (let t = 1; t < 2; t += 0.016) points.push([t, 60 + 0.65 * Math.sin((t - 1) * Math.PI)]); // bent up and back
+  points.push([2, null]);
+  for (let t = 3; t < 3.2; t += 0.016) points.push([t, 64 + (t - 3) * 25]); // a slide up to 69
+  for (let t = 3.2; t < 4; t += 0.016) points.push([t, 69]);
+  const notes = notesOf(points);
+  const shape = shapeOf(points, notes);
+  const first = shape.notes[0];
+  const still = first.filter(([t]) => t < 0.95).map((p) => p[1]), bent = first.filter(([t]) => t > 1.3 && t < 1.7).map((p) => p[1]);
+  assert.ok(Math.max(...still) - Math.min(...still) < 0.1, `${Math.max(...still) - Math.min(...still)}`);
+  assert.ok(Math.min(...bent) - still[0] > 0.2, `${Math.min(...bent) - still[0]}`);
+  // The slide is a line of its own that ends where its note begins.
+  assert.equal(shape.slides.length, 1);
+  const slide = shape.slides[0], held = shape.notes.at(-1);
+  assert.ok(slide[0][1] < 65 && Math.abs(slide.at(-1)[0] - held[0][0]) < 0.02, JSON.stringify([slide[0], slide.at(-1), held[0]]));
+});
+
 test('with a line of lyrics the notes stand still above its words', () => {
   let time = 0, tick = null;
   const real = { performance: globalThis.performance, setInterval: globalThis.setInterval, document: globalThis.document, devicePixelRatio: globalThis.devicePixelRatio, Path2D: globalThis.Path2D };
   const stub = { performance: { now: () => time }, setInterval: (f) => ((tick = f), 1), document: { hidden: false }, devicePixelRatio: 1, Path2D: class { ellipse() {} } };
   for (const [name, value] of Object.entries(stub)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   let bars = [], dots = [];
-  const calls = { roundRect: (x, y, w) => bars.push({ style: context.fillStyle, from: x, to: x + w }), arc: (x, y, r) => r === 4 && dots.push(context.fillStyle),
+  let path = [];
+  const stroke = () => {
+    if (context.lineWidth !== 6 || !path.length) return;
+    bars.push({ style: context.strokeStyle, from: Math.min(...path), to: Math.max(...path) });
+  };
+  const calls = { beginPath: () => (path = []), moveTo: (x) => path.push(x), lineTo: (x) => path.push(x), stroke, arc: (x, y, r) => r === 4 && dots.push(context.fillStyle),
     createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
   const context = new Proxy({}, { get: (t, k) => calls[k] ?? t[k] ?? (() => {}), set: (t, k, v) => ((t[k] = v), true) });
   // Two words, at 10 to 11 and 11.5 to 12 seconds, drawn at 100 to 200 and 220 to 300 pixels.

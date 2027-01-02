@@ -207,7 +207,9 @@ body.melody #stage > #melody {
   display: block;
   position: relative;
   inset: auto;
-  flex: 0 1 calc(var(--lyric) * 2);
+  /* A taller window gives the notes more height, which shows more of what the voice does. */
+  flex: 1 1 calc(var(--lyric) * 2);
+  max-height: calc(var(--lyric) * 4.5);
   min-height: 0;
   width: calc(100% + 2 * var(--glow));
   margin: 0 calc(-1 * var(--glow));
@@ -221,6 +223,7 @@ body.melody[data-state="synced"] #stage > #lines {
 }
 /* Without timed lyrics the notes move past above whatever there is to show. */
 body.melody:not([data-state="synced"]) #stage { justify-content: flex-start; }
+body.melody:not([data-state="synced"]) #stage > #melody { flex: 0 0 calc(var(--lyric) * 2); }
 body.melody:not([data-state="synced"]) #stage > :is(#plain, #notice, #help) { top: calc(var(--lyric) * 2); }
 body:is(.rated, .waiting) #stage > #melody { opacity: 0; }
 /* A low window has room for the two lines only. */
