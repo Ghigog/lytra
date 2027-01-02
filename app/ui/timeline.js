@@ -131,3 +131,48 @@ export function createClock(now = () => performance.now()) {
     },
   };
 }
+
+/** Whether anything is sung in this line. Some lyrics have a "♪" or nothing for a gap. */
+export function hasText(line) {
+  const text = line.text.trim();
+  const inside = text.replace(/^[()[\]♪ ]+|[()[\]♪ ]+$/g, '');
+  return /[\p{L}\p{N}]/u.test(text) && inside.toLowerCase() !== 'instrumental';
+}
+
+/** Many lyrics do not say where a line ends. It then lasts at most twice as long as is usual in its song, within these. */
+const SHORTEST_LIMIT_MS = 6000, LONGEST_LIMIT_MS = 12000;
+const limits = new WeakMap();
+function limitOf(lines) {
+  if (!limits.has(lines)) {
+    const lasting = lines.slice(0, -1).map((line, i) => (hasText(line) ? lines[i + 1].startMs - line.startMs : null))
+      .filter((ms) => ms !== null).sort((a, b) => a - b);
+    const usual = lasting[lasting.length >> 1] ?? 0;
+    limits.set(lines, Math.min(LONGEST_LIMIT_MS, Math.max(SHORTEST_LIMIT_MS, 2 * usual)));
+  }
+  return limits.get(lines);
+}
+
+/** When the singing of line `i` ends, as far as the lyrics tell. */
+export function lineEnd(lines, i) {
+  const line = lines[i];
+  // Words that were timed from the notes say nothing of the rest of the line.
+  const word = line.fitted ? null : line.words?.at(-1);
+  if (word) return Math.max(word.endMs, line.startMs);
+  return Math.min(lines[i + 1]?.startMs ?? Infinity, line.startMs + limitOf(lines));
+}
+
+/** A line that is over stays this long, so that its last note is seen through. */
+const AFTER_MS = 500;
+
+/**
+ * Index of the line to sing at `t`, for showing one line at a time: the one that is
+ * sung, or the next one with words once that is over and in a gap. -1 without any.
+ */
+export function phraseToShow(lines, t) {
+  // The last line with words that has begun.
+  let current = Math.min(lines.length - 1, Math.max(0, lineToShow(lines, t)));
+  while (current >= 0 && !hasText(lines[current])) current--;
+  if (current >= 0 && t < lineEnd(lines, current) + AFTER_MS) return current;
+  for (let next = current + 1; next < lines.length; next++) if (hasText(lines[next])) return next;
+  return current;
+}

@@ -1,8 +1,9 @@
 import { connect } from './bridge.js';
-import { createClock, inBreak, lineDue, lineToShow } from './timeline.js';
+import { createClock, hasText, inBreak, lineDue, lineEnd, lineToShow, phraseToShow } from './timeline.js';
 import { createLyricsView } from './lyrics-view.js';
 import { setupHandle } from './handle.js';
 import { createMelody } from './melody.js';
+import { countable, fitWords, onsetNear, split, REACH_MS } from './words.js';
 
 const $ = (id) => document.getElementById(id);
 const clock = createClock();
@@ -13,7 +14,89 @@ const melody = createMelody($('melody'), (ahead) => {
   if (lyrics.kind === 'loading') return false;
   const at = clock.position() + ahead * 1000;
   return !parts || parts.some(([from, to]) => at >= from && at < to);
-}, (ahead) => lyrics.kind !== 'loading' && inBreak(parts, clock.position() + ahead * 1000));
+}, (ahead) => lyrics.kind !== 'loading' && inBreak(parts, clock.position() + ahead * 1000), page);
+
+/** With karaoke on, one line is sung at a time, under its notes. */
+const karaoke = () => document.body.classList.contains('melody');
+/** A line that comes after this long without words is counted in. */
+const GAP_MS = 4000;
+
+/**
+ * The lyrics as they are sung. In karaoke this is a copy of them, in which lines are moved
+ * to where the voice begins, and words without times get them from the notes.
+ */
+let sungLines = null;
+function linesNow() {
+  if (!karaoke()) return lyrics.lines;
+  sungLines ??= lyrics.lines.map((line) => {
+    const fitted = !line.words?.length && hasText(line) && countable(line.text);
+    return { ...line, fitted, words: fitted ? split(line.text) : line.words?.map((word) => ({ ...word })) };
+  });
+  return sungLines;
+}
+
+/** The last line that was moved to where its singing begins. */
+let snapped = -1;
+/** A line is moved once all the singing that could be its start is known, or when it is due. */
+const DUE_S = 0.4, BACK_S = 2.5, WHOLE_S = 0.12;
+
+/** Follows the voice: moves the next line to it, and times the words of the line that is sung. Returns whether anything changed. */
+function follow(lines, position) {
+  if (!melody.running) return false;
+  let changed = false;
+  const next = lines.findIndex((line, i) => i > snapped && hasText(line) && line.startMs > position);
+  if (next >= 0) {
+    const line = lines[next], ahead = (line.startMs - position) / 1000, reach = REACH_MS / 1000;
+    const { notes, knownFrom, knownTo } = melody.notes(ahead - BACK_S, ahead + reach);
+    if (ahead <= BACK_S && (knownTo >= ahead + reach || ahead <= DUE_S)) {
+      const at = (seconds) => position + seconds * 1000;
+      const onset = onsetNear(notes.map(({ from, to }) => ({ from: at(from), to: at(to) })), line.startMs, at(Math.max(knownFrom, ahead - BACK_S)));
+      snapped = next;
+      const by = onset === null ? 0 : Math.round(onset - line.startMs);
+      if (Math.abs(by) > 40) {
+        // The lines after it are as far off, as far as anyone knows.
+        for (const later of lines.slice(next)) {
+          later.startMs += by;
+          for (const word of later.words ?? []) if (word.startMs !== null) word.startMs += by, (word.endMs += by);
+        }
+        changed = true;
+      }
+    }
+  }
+  const line = lines[shown];
+  if (line?.fitted) {
+    const end = lineEnd(lines, shown);
+    const { notes, knownTo } = melody.notes((line.startMs - position) / 1000 - 0.5, (end - position) / 1000);
+    const whole = notes.filter(({ to }) => to < knownTo - WHOLE_S).map(({ from, to }) => ({ from: position + from * 1000, to: position + to * 1000 }));
+    fitWords(line.words, whole, line.startMs, end).forEach((times, i) => {
+      const word = line.words[i];
+      // A word that has begun stays where it is. It may still get longer.
+      if (!times || (word.startMs !== null && Math.abs(times[1] - word.endMs) < 30)) return;
+      word.startMs ??= times[0];
+      word.endMs = Math.max(times[1], word.startMs + 1);
+      changed = true;
+    });
+  }
+  return changed;
+}
+
+/** The line that the melody is drawn for, in seconds from now. */
+function page() {
+  if (mode !== 'synced' || !karaoke() || shown < 0) return null;
+  const lines = linesNow(), line = lines[shown];
+  if (!line || !hasText(line)) return null;
+  const position = clock.position();
+  const from = (line.startMs - position) / 1000;
+  let before = shown - 1;
+  while (before >= 0 && !hasText(lines[before])) before--;
+  const gap = line.startMs - (before < 0 ? 0 : lineEnd(lines, before));
+  return {
+    from,
+    to: (lineEnd(lines, shown) - position) / 1000,
+    stops: view.stops(shown)?.map(([ms, x]) => [(ms - position) / 1000, x]) ?? null,
+    count: gap >= GAP_MS && from > 0 && from <= 3 ? from : null,
+  };
+}
 
 let song = { kind: 'idle' };
 let lyrics = { kind: 'none' };
@@ -66,10 +149,7 @@ const setText = (node, text) => {
 function fitSong() {
   const meta = $('meta');
   meta.style.width = '';
-  if (document.body.classList.contains('melody')) {
-    meta.style.width = '100vw'; // the grid allows less
-    return;
-  }
+  if (karaoke()) return; // the song's name is a row above the lyrics
   const room = meta.getBoundingClientRect().width;
   const range = document.createRange();
   let widest = 0;
@@ -104,7 +184,7 @@ function render(retime = false, moved = retime) {
     setText($('notice-detail'), detail);
   }
   if (fresh) {
-    if (mode === 'synced') view.setLines(lyrics.lines);
+    if (mode === 'synced') view.setLines(linesNow());
     // Picks Japanese or Korean letter shapes, not Chinese ones.
     const words = mode === 'synced' ? lyrics.lines.map((line) => line.text).join('\n') : lyrics.text ?? '';
     const language = languageOf(words + song.title);
@@ -126,11 +206,18 @@ function tick(retime = false, moved = false) {
   const position = clock.position();
   let wait = null;
   if (mode === 'synced') {
-    const index = lineToShow(lyrics.lines, position);
+    const lines = linesNow();
+    if (moved) snapped = -1;
+    if (karaoke() && clock.playing && follow(lines, position)) view.retime(), (retime = true);
+    const index = karaoke() ? phraseToShow(lines, position) : lineToShow(lines, position);
     // A small correction just after a line change does not go back a line.
-    if (moved || index > shown) shown = index;
+    if (moved || index > shown) {
+      if (!moved && karaoke() && shown >= 0) judge(shown, position);
+      shown = index;
+    }
     view.show(shown, position, clock.playing, retime);
-    if (shown + 1 < lyrics.lines.length) wait = Math.max(4, lineDue(lyrics.lines, shown + 1) - position);
+    if (karaoke()) wait = 100; // a line also ends by itself
+    else if (shown + 1 < lines.length) wait = Math.max(4, lineDue(lines, shown + 1) - position);
   } else if (mode === 'plain') {
     scrollPlain(position);
     wait = 2000;
@@ -152,6 +239,18 @@ function scrollPlain(position) {
   }
   text.style.transform = `translateY(${-Math.round(y)}px)`;
   if (text.style.transition) text.offsetHeight, (text.style.transition = '');
+}
+
+/** A tick for a line that was sung in tune, for a moment. */
+const IN_TUNE = 0.6;
+let tickTimer = null;
+function judge(index, position) {
+  const lines = linesNow();
+  const share = melody.sang((lines[index].startMs - position) / 1000, (lineEnd(lines, index) - position) / 1000 + 0.3);
+  if (share === null || share < IN_TUNE) return;
+  clearTimeout(tickTimer);
+  $('tick').hidden = false;
+  tickTimer = setTimeout(() => ($('tick').hidden = true), 2500);
 }
 
 const hints = {
@@ -201,19 +300,28 @@ function showSinging({ on, score, hint, parts: sung }) {
   node.dataset.hint = hint ?? '';
   // The song before stays until there is something to say about this one.
   if (score != null || !on || hints[hint]) lastScore = null;
-  setText(node.firstElementChild, `${score ?? lastScore ?? '–'}%`);
-  setText(node.lastElementChild, hints[hint] || (score != null ? '' : lastScore != null ? 'Last song' : 'Sing along'));
-  fitSong();
-  if (!on) melody.clear();
+  // Before there is a score there is nothing to say: the microphone button shows that karaoke is on.
+  const idle = score == null && lastScore != null ? 'Last song' : '';
+  setText($('score'), `${score ?? lastScore ?? '–'}%`);
+  // With the notes above the words, the voice's own line says whether it is high or low.
+  setText(node.lastElementChild, idle);
+  $('score').hidden = on && score == null && lastScore == null;
+  if (!on) melody.clear(), ($('tick').hidden = true);
   makeRoom();
+  fitSong();
 }
 
-/** The melody appears once there is one to follow, as wide as the song's part can be. */
+/** While singing is scored, the notes are above the line that is sung, and the song's name is a row above them. */
 function makeRoom() {
-  const wanted = !$('singing').hidden && melody.running;
-  if (wanted === document.body.classList.contains('melody')) return;
+  const wanted = !$('singing').hidden;
+  if (wanted === karaoke()) return;
   document.body.classList.toggle('melody', wanted);
+  sungLines = null;
+  snapped = -1;
+  view.setFocus(wanted);
+  if (mode === 'synced') view.setLines(linesNow());
   fitSong();
+  if (mode === 'synced') tick(true, true);
 }
 
 const verdicts = [[90, 'Superstar!'], [75, 'Great singing'], [55, 'Nice one'], [35, 'Getting there'], [0, 'Keep practising']];
@@ -252,8 +360,7 @@ function onEvent(name, payload) {
   if (name === 'rating') return showRating(payload);
   if (name === 'karaoke') return showKaraoke(payload);
   if (name === 'melody') {
-    melody.add(payload);
-    return makeRoom();
+    return melody.add(payload);
   }
   if (name === 'stopping') {
     // The person paused or stopped, which is heard a little later.
@@ -283,6 +390,8 @@ function onEvent(name, payload) {
     if (key === lyricsKey) return;
     lyricsKey = key;
     lyrics = payload;
+    sungLines = null;
+    snapped = -1;
     mode = ''; // new content: draw it again
     render(true);
   }

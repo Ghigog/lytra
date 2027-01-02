@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createClock, inBreak, lineIndexAt, lineToShow, segmentLine, wordAt, wordFraction } from '../ui/timeline.js';
+import { hasText, lineEnd, phraseToShow } from '../ui/timeline.js';
 
 const lines = [{ startMs: 1000 }, { startMs: 3000 }, { startMs: 7000 }];
 
@@ -105,4 +106,37 @@ test('only long parts without singing are breaks', () => {
   assert.equal(inBreak([[3000, 9000]], 1000), false);
   assert.equal(inBreak([], 1000), true);
   assert.equal(inBreak(null, 1000), false);
+});
+
+test('one line at a time: the next line waits in a gap, and lines without words are passed over', () => {
+  const lines = [
+    { startMs: 10000, text: 'First line' },
+    { startMs: 14000, text: 'Second line' },
+    { startMs: 18000, text: '' },
+    { startMs: 40000, text: 'After the break', words: [{ startMs: 40000, endMs: 41000, text: 'After' }, { startMs: 41000, endMs: 42500, text: 'the break' }] },
+    { startMs: 60000, text: '♪' },
+  ];
+  assert.equal(hasText(lines[2]), false);
+  assert.equal(hasText(lines[4]), false);
+  // A line ends with its last word, or where the next one begins.
+  assert.equal(lineEnd(lines, 0), 14000);
+  assert.equal(lineEnd(lines, 3), 42500);
+  // Before the song's first words, they are already there to read.
+  assert.equal(phraseToShow(lines, 0), 0);
+  assert.equal(phraseToShow(lines, 12000), 0);
+  assert.equal(phraseToShow(lines, 14100), 1);
+  // Its end is seen through, then the next one with words is shown through the break.
+  assert.equal(phraseToShow(lines, 18200), 1);
+  assert.equal(phraseToShow(lines, 19000), 3);
+  assert.equal(phraseToShow(lines, 41000), 3);
+  // Nothing comes after the last one.
+  assert.equal(phraseToShow(lines, 70000), 3);
+  assert.equal(phraseToShow([{ startMs: 0, text: '' }], 5), -1);
+});
+
+test('a line that says nothing of its end is not held through a long break', () => {
+  const lines = [0, 3000, 6000, 9000, 60000].map((startMs, i) => ({ startMs, text: `line ${i}` }));
+  assert.equal(lineEnd(lines, 3), 15000);
+  assert.equal(phraseToShow(lines, 14000), 3);
+  assert.equal(phraseToShow(lines, 16000), 4);
 });

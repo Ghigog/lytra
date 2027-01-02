@@ -3,6 +3,8 @@
 import { segmentLine } from './timeline.js';
 
 const SMALL = 0.68;
+/** A line that is sung is shrunk at most this far to stay on one row. */
+const ONE_ROW = 0.62;
 const RTL = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
 // Scripts that are written without spaces may break between any two words.
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}]/u;
@@ -21,6 +23,8 @@ export function createLyricsView(box) {
   let nodes = new Map(); // line index -> element
   let current = null; // last index shown
   let animations = [];
+  let focus = false; // only the line that is sung and the next one
+  let stops = new Map(); // line index -> where its words are
 
   function build(index) {
     const line = lines[index];
@@ -40,8 +44,8 @@ export function createLyricsView(box) {
         }
         const word = el('span', 'word');
         word.dir = direction(segment.text, node.dir);
-        word.dataset.start = segment.startMs;
-        word.dataset.end = segment.endMs;
+        word.dataset.start = segment.startMs ?? '';
+        word.dataset.end = segment.endMs ?? '';
         const clip = el('span', 'clip');
         clip.setAttribute('aria-hidden', 'true');
         clip.append(el('span', 'ink', segment.text));
@@ -65,6 +69,15 @@ export function createLyricsView(box) {
     const base = parseFloat(getComputedStyle(node).fontSize);
     const limit = () => Math.min(box.clientHeight * 0.92, parseFloat(getComputedStyle(node).lineHeight) * 2.2);
     let size = base;
+    if (focus) {
+      // The notes are drawn above the words, which takes one row.
+      const row = () => parseFloat(getComputedStyle(node).lineHeight) * 1.5;
+      while (node.offsetHeight > row() && size > Math.max(13, base * ONE_ROW)) {
+        size -= 1;
+        node.style.fontSize = `${size}px`;
+      }
+      if (node.offsetHeight > row()) node.style.fontSize = '', (size = base);
+    }
     while (node.offsetHeight > limit() && size > Math.max(13, base * 0.75)) {
       size -= 1;
       node.style.fontSize = `${size}px`;
@@ -89,7 +102,7 @@ export function createLyricsView(box) {
     const scaleOf = (i) => (i === index ? 1 : SMALL);
     const heightOf = (i) => nodes.get(i).offsetHeight * scaleOf(i);
     // Before the first line, it waits just below the middle.
-    let top = index < 0 ? box.clientHeight * 0.55 : (box.clientHeight - heightOf(anchor)) / 2;
+    let top = focus ? 0 : index < 0 ? box.clientHeight * 0.55 : (box.clientHeight - heightOf(anchor)) / 2;
     // With little room, the next line matters more than the one before.
     if (index >= 0 && nodes.has(anchor + 1)) {
       const highest = box.clientHeight - heightOf(anchor) - gap - heightOf(anchor + 1);
@@ -110,6 +123,7 @@ export function createLyricsView(box) {
       const distance = Math.abs(i - Math.max(index, 0));
       node.style.transform = `translateY(${Math.round(y)}px) scale(${i === index ? 1 : SMALL})`;
       node.style.opacity = i === index ? 1 : Math.max(0.88, 1 - 0.06 * distance);
+      if (focus && i !== index) node.style.opacity = i === index + 1 ? 0.8 : 0;
       // A line that would be cut in half is hidden rather than shown sliced.
       const height = node.offsetHeight * (i === index ? 1 : SMALL);
       const visible = Math.min(y + height, box.clientHeight) - Math.max(y, 0);
@@ -127,6 +141,7 @@ export function createLyricsView(box) {
     stopWords();
     const origin = performance.now() - position; // same time base as document.timeline
     for (const word of node.querySelectorAll('.word')) {
+      if (word.dataset.start === '') continue; // not timed yet
       const start = Number(word.dataset.start);
       const timing = {
         delay: start,
@@ -154,8 +169,51 @@ export function createLyricsView(box) {
       stopWords();
       lines = next;
       nodes = new Map();
+      stops = new Map();
       current = null;
       box.replaceChildren();
+    },
+
+    /** Takes the times of the words again from the lines, which were moved or timed since they were drawn. */
+    retime() {
+      stops = new Map();
+      for (const [index, node] of nodes) {
+        const words = lines[index].words ?? [];
+        node.querySelectorAll('.word').forEach((word, i) => {
+          word.dataset.start = words[i]?.startMs ?? '';
+          word.dataset.end = words[i]?.endMs ?? '';
+        });
+      }
+    },
+
+    /** Shows only the line that is sung and the one after it, from the top. */
+    setFocus(on) {
+      if (on === focus) return;
+      focus = on;
+      this.setLines(lines);
+    },
+
+    /**
+     * Where the words of line `index` are, as `[milliseconds, pixels from the left of the box]` in order,
+     * or null if they have no times or are on more than one row.
+     */
+    stops(index) {
+      if (!stops.has(index)) {
+        const node = nodes.get(index);
+        if (!node) return null;
+        const words = [...node.querySelectorAll('.word')];
+        const tops = new Set(words.map((word) => word.offsetTop));
+        const rtl = node.dir === 'rtl';
+        const timed = words.filter((word) => word.dataset.start !== '');
+        let places = null;
+        if (words.length && tops.size === 1 && !rtl) {
+          places = timed.flatMap((word) => [[Number(word.dataset.start), node.offsetLeft + word.offsetLeft], [Number(word.dataset.end), node.offsetLeft + word.offsetLeft + word.offsetWidth]]);
+          // Until its first word is timed, there is nowhere to draw a note.
+          if (!timed.length) places = [[lines[index].startMs, node.offsetLeft + words[0].offsetLeft]];
+        }
+        stops.set(index, places);
+      }
+      return stops.get(index);
     },
 
     /** `retime` redoes the word fill after a seek, pause or resume. */
@@ -165,6 +223,7 @@ export function createLyricsView(box) {
       if (changed) {
         const jump = current === null || Math.abs(index - current) > 2;
         if (jump) box.replaceChildren(), (nodes = new Map());
+        stops = new Map();
         const rows = box.clientHeight / (parseFloat(getComputedStyle(box).fontSize) * SMALL * 1.3);
         const reach = Math.min(10, Math.ceil(rows / 2) + 2);
         const anchor = Math.max(index, 0);

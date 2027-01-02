@@ -70,7 +70,9 @@ function showMelody(from, playing, emit) {
       second = line === sampleLines[3] ? voices[0] : 0;
       for (let t = word.startMs / 1000; t < word.endMs / 1000 + 0.05; t += 0.032) {
         pitch += (to - pitch) * 0.35;
-        original.push([t, pitch + 0.08 * Math.sin(t * 34)]);
+        // A long word is held with vibrato, as singers do.
+        const into = t - word.startMs / 1000, long = word.endMs - word.startMs > 450;
+        original.push([t, pitch + (long && into > 0.25 ? 0.4 * Math.min(1, (into - 0.25) * 4) : 0.08) * Math.sin(t * 34)]);
         harmony.push(voices);
         singer.push([t, pitch + (second || off) + 0.1 * Math.sin(t * 29 + 1)]);
       }

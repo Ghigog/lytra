@@ -110,8 +110,17 @@ fails if Lytra is missing from any frame. This uses private macOS functions, lik
   shows all the time. In a break of 5 seconds or more (`inBreak` in `ui/timeline.js`) the singer's voice is not drawn or counted,
   and the line for now blurs into a musical note until 2 seconds before the singing goes on.
 - While the song is paused, the microphone is ignored and the pitch lines stand still.
-- The grid behind the lines names the notes on the left, first of all those that come in the next 2 seconds. A semitone always has the same
-  height, and the view moves up or down only when the melody would leave it. An arrow stands for a voice that is beyond it.
+- A semitone always has the same height, and the view moves up or down only when the melody would leave it. An arrow stands
+  for a voice that is beyond it. The melody is drawn as a bar for each note (`notesOf` in `ui/melody.js`), white, and blue once sung. A bar has the shape
+  that the voice gives it (`shapeOf`): flat when held, with its bends and vibrato, and thin lines for the slides between notes.
+  The singer's line is green on the note or on a second voice, and orange off it.
+- With timed lyrics, karaoke shows one line at a time (`phraseToShow` in `ui/timeline.js`): its notes stand still right above its
+  words, a mark for now goes across, and the next line is below. A line after 4 seconds without words is counted in with three
+  dots. A window lower than 145 px shows the two lines only. Without timed lyrics the notes move past the mark.
+- The lyrics' own times are a hint, the voice is what counts. `follow` in `ui/main.js` moves each line, and those after it, to
+  where a phrase begins within 0.7 s of it. For lines without word times, `ui/words.js` counts syllables and deals them out over
+  the notes, so each word sits under its notes. This only knows when notes begin, not which word is sung, and it knows the voice
+  2 seconds ahead, so the notes of a line appear as they come. It is tested on made-up notes only, not yet on real songs.
 - The score is how well the sung notes matched. Singing along for less than 60% of the time that the original
   sings lowers it in proportion (`JOINED` in `rating.rs`; low, as over loud speakers a good part of a voice is not heard). A rating
   needs 15% of the song.

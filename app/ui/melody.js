@@ -1,5 +1,7 @@
-// Draws the original singer's melody as a line that moves past a mark for now,
-// and the voice of whoever sings along on top of it.
+// Draws the original singer's melody as a bar for each note, in the shape that the
+// voice gives it, and the voice of whoever sings along on top of it. With timed lyrics it shows one line of them
+// at a time, standing still, while a mark for now goes across. Otherwise the
+// notes move past the mark.
 
 /** Seconds on each side of now. */
 const BEHIND = 2, AHEAD = 2;
@@ -29,7 +31,10 @@ const WAIT = 0.3;
 const SMOOTH = 0.07, STEADY = 0.12;
 /** Semitones off that are green, and that are yellow. */
 const FULL = 0.4, NONE = 1.1;
-const DARK = '#0b2545', FREE = '#e9f3fd', HARMONY = '#ffb3dc';
+/** The song is white and turns blue as it is sung. The singer is green, and orange when off the note. */
+const DARK = '#0b2545', FREE = '#e9f3fd', SUNG = '#5fdcff', GOOD = '#7dffb2', OFF = '#ffb05c';
+/** A second voice is right too. */
+const HARMONY = GOOD;
 /** Semitones off that still count for a second voice, and seconds of one before it shows. */
 const NEAR = 0.7, OTHER = 1.5, HELD = 0.8;
 /** Seconds in which the mark for now turns into a note for a break, and back. */
@@ -40,13 +45,16 @@ const RATE = 30;
 const RANGE = 13;
 /** Semitones that the melody keeps from the edges, and seconds in which the view moves for that. */
 const MARGIN = 1, MOVE = 0.3;
-/** Width of the note names on the left, and their size, in pixels. */
-const NAMES = 19, NAME = 9.5;
-/** The share of the last minute from which a note gets a line in the grid, and to which it keeps it. */
-const USED = 0.03, STILL_USED = 0.015;
-const NOTES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+/** Semitones that a held note may waver, and the shortest that gets a bar, in seconds. */
+const WAVER = 0.7, SHORTEST = 0.09;
+/** Pixels that a line of lyrics without word times keeps from the sides, like its text. */
+const INSET = 12;
+/** Seconds before a line that the dots count, one for each. */
+const COUNT = 3;
+/** Fewer points of singing than this say nothing about a line. */
+const ENOUGH = 12;
 
-const colourOf = (off) => (off <= FULL ? '#7dffb2' : off <= NONE ? '#ffd76a' : '#ff9d5c');
+const colourOf = (off) => (off <= NONE ? GOOD : OFF);
 
 /** Moves `pitch` by octaves to be as near to `to` as possible, as any octave counts. */
 export const nearest = (pitch, to) => pitch - 12 * Math.round((pitch - to) / 12);
@@ -90,6 +98,84 @@ export function tidy(points, longest = SLIP) {
   return points.map((point) => (moved.has(point) ? [point[0], point[1] + moved.get(point), ...point.slice(2)] : point));
 }
 
+/** The notes in `points`, as `{ from, to, pitch }`: a voice glides and trembles, a note is where it stays. */
+export function notesOf(points) {
+  const notes = [];
+  let note = null, away = [], before = null;
+  const end = () => {
+    if (note && note.to - note.from >= SHORTEST) {
+      const sorted = note.pitches.sort((a, b) => a - b);
+      notes.push({ from: note.from, to: note.to, pitch: sorted[sorted.length >> 1] });
+    }
+    note = null;
+    away = [];
+  };
+  const begin = ([t, pitch]) => (note = { from: t, to: t, pitches: [pitch], sum: pitch });
+  for (const point of points) {
+    const [t, pitch] = point;
+    if (pitch === null || (before !== null && t - before > BRIDGE)) end();
+    before = pitch === null ? null : t;
+    if (pitch === null) continue;
+    if (!note) begin(point);
+    else if (Math.abs(pitch - note.sum / note.pitches.length) <= WAVER) {
+      note.to = t;
+      note.pitches.push(pitch);
+      note.sum += pitch;
+      away = [];
+    } else if (away.push(point) >= 2) {
+      // It has left the note: the next one begins where it did.
+      const left = away;
+      end();
+      begin(left[0]);
+      for (const [at, other] of left.slice(1)) {
+        if (Math.abs(other - note.sum / note.pitches.length) > WAVER) begin([at, other]);
+        else note.to = at, note.pitches.push(other), (note.sum += other);
+      }
+    }
+  }
+  end();
+  return notes;
+}
+
+/**
+ * Within a note, less than this many semitones is how the measuring trembles and is drawn flat, and the pitch is
+ * evened out over this many seconds on each side. A bend, a vibrato or a run is wider and slower than both.
+ */
+const STILL = 0.12, EVEN = 0.045;
+
+/**
+ * What the voice does in each of `notes` and between them: `{ notes, slides }`, each a list of
+ * lines of `[seconds, semitones]`. A held note comes out flat, and a bend, a vibrato or
+ * a run keeps its shape. Slides are the ways from one note to the next.
+ */
+export function shapeOf(points, notes) {
+  const lines = notes.map(() => []), slides = [];
+  let k = 0, slide = null, last = null;
+  for (const [t, pitch] of points) {
+    if (pitch === null || (last && t - last[0] > 0.06)) slide = last = null;
+    if (pitch === null) continue;
+    while (k < notes.length && t > notes[k].to) k++;
+    const note = notes[k];
+    let point = [t, pitch];
+    if (note && t >= note.from) {
+      const off = pitch - note.pitch;
+      point = [t, note.pitch + Math.sign(off) * Math.max(0, Math.abs(off) - STILL)];
+      lines[k].push(point);
+      if (slide) slide.push(point);
+      slide = null;
+    } else {
+      if (!slide) slides.push((slide = last ? [last] : []));
+      slide.push(point);
+    }
+    last = point;
+  }
+  const even = (line) => line.map(([t]) => {
+    const near = line.filter(([other]) => Math.abs(other - t) <= EVEN);
+    return [t, near.reduce((sum, point) => sum + point[1], 0) / near.length];
+  });
+  return { notes: lines.map(even), slides: slides.filter((line) => line.length > 1) };
+}
+
 /** The points without moments that leap away and end at once. */
 export function calm(points) {
   const kept = [];
@@ -105,8 +191,13 @@ export function calm(points) {
   return kept;
 }
 
-/** `sings(ahead)` tells whether the song has words `ahead` seconds from now, and `rests(ahead)` whether it has a long break. */
-export function createMelody(canvas, sings = () => true, rests = () => false) {
+/**
+ * `sings(ahead)` tells whether the song has words `ahead` seconds from now, and `rests(ahead)` whether it has a long break.
+ * `page()` gives the line of lyrics to show, or null to let the notes move past: `{ from, to }` in seconds from now,
+ * `stops` as `[seconds from now, pixels]` where its words are, if that is known, and `count`, the seconds until it
+ * begins, if it comes after a break.
+ */
+export function createMelody(canvas, sings = () => true, rests = () => false, page = () => null) {
   const context = canvas.getContext('2d');
   let found = []; // the original: [seconds, semitones or null, and how far away the voices above and below are]
   let original = []; // the same without mistaken octaves
@@ -119,25 +210,16 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
   let resting = 0; // how much of a break it is, 0 to 1
   let held = null; // where it stands still, in seconds
 
-  let notes = []; // the melody's in the last minute
-  let used = new Set(); // those with a line in the grid
   let middle = null; // the semitone that is halfway up, and where it moves to
   let wanted = null;
   let last = 0;
   let stretches = []; // of singing, with the octaves that they are shown in: { from, to, octave }
-  const bright = new Map(); // how bright each note's name is, 0 to 1
-
-  function learn(points) {
-    for (const [, pitch] of points) if (pitch !== null) notes.push(Math.round(pitch));
-    notes = notes.slice(-3000);
-    const count = new Map();
-    for (const note of notes) count.set(note, (count.get(note) ?? 0) + 1);
-    used = new Set([...count].filter(([note, n]) => n >= notes.length * (used.has(note) ? STILL_USED : USED)).map(([note]) => note));
-  }
 
   /** Moves the view only when what is sung now or next would leave it. */
-  function follow(now, step) {
-    const near = original.filter(([t, p]) => p !== null && t > now - 0.3 && t < now + AHEAD && sings(t - now)).map((p) => p[1]);
+  function follow(now, step, shown) {
+    // A line of lyrics stands still, so it is placed by all of it that is known.
+    const [from, to] = shown ? [now + shown.from - 0.3, now + shown.to] : [now - 0.3, now + AHEAD];
+    const near = original.filter(([t, p]) => p !== null && t > from && t < to && sings(t - now)).map((p) => p[1]);
     if (near.length) {
       const low = Math.min(...near), high = Math.max(...near), room = RANGE / 2 - MARGIN;
       wanted ??= (low + high) / 2;
@@ -225,56 +307,8 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
     });
   }
 
-  /** A line for each note that the song uses, brighter for those that come next. */
-  function grid(width, height, free, coming, step) {
-    const next = new Set(coming.map((p) => Math.round(p[1])));
-    // The names of the next notes come first. The others get one where there is room.
-    const named = [];
-    const others = [...used].sort((a, b) => a - b);
-    for (const note of [...next, ...others.filter((n) => bright.has(n)), ...others]) {
-      const at = free(note);
-      if (at < NAME / 2 || at > height - NAME / 2) continue;
-      if (named.every((other) => Math.abs(free(other) - at) >= NAME)) named.push(note);
-    }
-    for (const note of new Set([...bright.keys(), ...named])) {
-      const goal = !named.includes(note) ? 0 : next.has(note) ? 1 : 0.45;
-      const now = bright.get(note) ?? 0;
-      const to = now + (goal - now) * (held === null ? step(0.12) : 1);
-      if (goal || to > 0.02) bright.set(note, to);
-      else bright.delete(note);
-    }
-    for (const note of new Set([...used, ...next])) {
-      const at = Math.round(free(note)) + 0.5;
-      if (at < 1 || at > height - 1) continue;
-      // Dark next to light, to show on any background.
-      const alpha = next.has(note) ? 0.45 : 0.18;
-      context.fillStyle = `rgb(11 37 69 / ${alpha * 0.6})`;
-      context.fillRect(NAMES, at + 0.5, width - NAMES, 1);
-      context.fillStyle = `rgb(255 255 255 / ${alpha})`;
-      context.fillRect(NAMES, at - 0.5, width - NAMES, 1);
-    }
-  }
-
-  function names(height, free) {
-    context.font = `700 ${NAME}px ${getComputedStyle(canvas).fontFamily}`;
-    context.textAlign = 'right';
-    context.textBaseline = 'middle';
-    context.lineWidth = 2.5;
-    context.strokeStyle = DARK;
-    context.fillStyle = '#fff';
-    for (const [note, alpha] of bright) {
-      const at = free(note);
-      if (at < NAME / 2 - 1 || at > height - NAME / 2 + 1) continue;
-      context.globalAlpha = alpha;
-      const name = NOTES[((note % 12) + 12) % 12];
-      context.strokeText(name, NAMES - 4, at + 0.5);
-      context.fillText(name, NAMES - 4, at + 0.5);
-    }
-    context.globalAlpha = 1;
-  }
-
   /** The mark for now: a line, or in a break a soft glow with a note in it. */
-  function mark(x, height, time) {
+  function mark(x, height, time, reach = height) {
     const sharp = 1 - resting;
     context.globalAlpha = sharp;
     for (const [style, wide] of [['rgb(11 37 69 / .7)', 4], ['#fff', 2]]) {
@@ -282,7 +316,7 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
       context.strokeStyle = style;
       context.beginPath();
       context.moveTo(x, 3);
-      context.lineTo(x, height - 3);
+      context.lineTo(x, reach - 3);
       context.stroke();
     }
     context.globalAlpha = 1;
@@ -333,12 +367,23 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
     const now = held ?? time - start;
     const passed = Math.min(1, time - last);
     const step = (seconds) => 1 - Math.exp(-passed / seconds);
-    if (held === null || middle === null) follow(now, step);
+    const shown = page();
+    if (held === null || middle === null) follow(now, step, shown);
     last = time;
 
-    const thick = Math.max(2.5, Math.min(5.5, height * 0.085));
-    const edge = thick * 0.5 + 1.5; // the lines stay whole
-    const x = (t) => NAMES + ((t - now + BEHIND) / (BEHIND + AHEAD)) * (width - NAMES);
+    const thick = Math.max(3, Math.min(7, height * 0.1));
+    const edge = thick * 0.5 + 1.5; // the bars stay whole
+    const stops = shown && (shown.stops ?? [[shown.from, INSET], [shown.to, width - INSET]]);
+    const x = (t) => {
+      if (!stops) return ((t - now + BEHIND) / (BEHIND + AHEAD)) * width;
+      const ahead = t - now;
+      if (ahead <= stops[0][0]) return stops[0][1];
+      for (let i = 1; i < stops.length; i++) {
+        const [a, left] = stops[i - 1], [b, right] = stops[i];
+        if (ahead <= b) return b > a ? left + ((ahead - a) / (b - a)) * (right - left) : right;
+      }
+      return stops.at(-1)[1];
+    };
     const row = (height - 2 * edge) / RANGE;
     const free = (p) => height / 2 - (p - (middle ?? p)) * row;
     const y = (p) => Math.min(height - edge, Math.max(edge, free(p)));
@@ -353,25 +398,39 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
       }
       context.stroke();
     };
-
-    const visible = original.filter(([t]) => t > now - BEHIND - 0.1 && t < now + AHEAD + 0.1)
+    const [first, end] = shown ? [now + shown.from - 0.05, now + shown.to + 0.05] : [now - BEHIND - 0.1, now + AHEAD + 0.1];
+    const visible = original.filter(([t]) => t > first && t < end)
       .map((p) => (p[1] === null || sings(p[0] - now) ? p : [p[0], null]));
-    grid(width, height, free, visible.filter(([t, p]) => p !== null && t > now - 0.1), step);
-    for (const which of [2, 3]) {
-      const voice = visible.map((p) => [p[0], p[which] === undefined ? null : p[1] + p[which]]);
-      line(voice, Math.max(1, thick * 0.35), 'rgb(233 243 253 / .4)');
+    // Each note as the voice sings it, thick, and the ways between them thin. Too narrow to see is left out.
+    const wide = (points) => points.length > 1 && Math.abs(x(points.at(-1)[0]) - x(points[0][0])) >= 2;
+    const shape = shapeOf(visible, notesOf(visible));
+    const past = (points) => points.filter(([t]) => t <= now);
+    for (const [lines, width] of [[shape.slides.filter(wide), thick * 0.35], [shape.notes.filter(wide), thick]]) {
+      for (const points of lines) line(points, width + 3, 'rgb(11 37 69 / .8)');
+      for (const points of lines) line(points, width, FREE);
+      for (const points of lines) if (past(points).length > 1) line(past(points), width, SUNG);
     }
-    line(visible, thick + 2, 'rgb(11 37 69 / .75)');
-    line(visible, thick, '#e9f3fd');
-    line(visible.filter(([t]) => t <= now), thick, '#5fb8e6');
 
     // The line is back when the melody comes into view, which is the time to get ready.
     const rest = rests(0) && rests(AHEAD);
     resting = Math.min(1, Math.max(0, resting + (rest ? passed : -passed) / CALM));
     mark(x(now), height, time);
+    if (shown?.count != null) {
+      // One more dot for each second that the line is nearer.
+      const lit = COUNT - Math.floor(Math.min(COUNT, shown.count));
+      for (let i = 0; i < COUNT; i++) {
+        context.fillStyle = i < lit ? SUNG : 'rgb(255 255 255 / .25)';
+        context.strokeStyle = DARK;
+        context.lineWidth = 1.5;
+        context.beginPath();
+        context.arc(stops[0][1] + 5 + i * 14, 6, 4, 0, 7);
+        context.fill();
+        context.stroke();
+      }
+    }
 
     // In a break there is nothing to compare a voice with.
-    const trail = sung.filter(([t]) => t > now - BEHIND - 0.1 && t <= now && !rests(t - now));
+    const trail = sung.filter(([t]) => t > (shown ? first - 0.25 : first) && t <= now && !rests(t - now));
     const newest = trail.at(-1);
     const left = newest && held === null ? 1 - (now - newest[0] - LATE) / WAIT : 0;
     if (left > 0) {
@@ -407,14 +466,14 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
       context.globalAlpha = 1;
     }
 
-    // Fade out at both ends, next to the names.
-    const fade = context.createLinearGradient(NAMES, 0, width, 0);
+    if (shown) return;
+    // Fade out at both ends.
+    const fade = context.createLinearGradient(0, 0, width, 0);
     for (const [at, alpha] of [[0, 0], [0.05, 1], [0.95, 1], [1, 0]]) fade.addColorStop(at, `rgb(0 0 0 / ${alpha})`);
     context.globalCompositeOperation = 'destination-in';
     context.fillStyle = fade;
-    context.fillRect(NAMES, 0, width - NAMES, height);
+    context.fillRect(0, 0, width, height);
     context.globalCompositeOperation = 'source-over';
-    names(height, free);
   }
 
   return {
@@ -430,15 +489,12 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
         // What was on its way is not heard any more. It may be another song now.
         found = found.filter(([t]) => t >= cut);
         singer = [], stretches = [];
-        notes = [], used = new Set();
         wanted = null;
       }
       if (next.length || cut != null) {
         found.push(...next.map((p, i) => (p[1] !== null && harmony[i] ? [...p, ...harmony[i]] : p)));
         original = tidy(found);
       }
-      const time = performance.now() / 1000 - start;
-      if (next.length) learn(original.slice(-next.length).filter(([t]) => start === null || sings(t - time)));
       const there = (points) => points.filter(([, pitch]) => pitch !== null);
       singer.push(...there(heard));
       even(there(soon));
@@ -470,11 +526,32 @@ export function createMelody(canvas, sings = () => true, rests = () => false) {
       held = null;
     },
 
+    /**
+     * The song's notes between `from` and `to`, as `{ from, to }`, all in seconds from now,
+     * and from when to when the song is known.
+     */
+    notes(from, to) {
+      if (start === null || !original.length) return { notes: [], knownFrom: Infinity, knownTo: -Infinity };
+      const now = held ?? performance.now() / 1000 - start;
+      const points = original.filter(([t]) => t >= now + from && t <= now + to);
+      return {
+        notes: notesOf(points).map((note) => ({ from: note.from - now, to: note.to - now })),
+        knownFrom: original[0][0] - now,
+        knownTo: original.at(-1)[0] - now,
+      };
+    },
+
+    /** How much of the singing between `from` and `to`, in seconds from now, was on the note: 0 to 1, or null if there was too little. */
+    sang(from, to) {
+      if (start === null) return null;
+      const now = held ?? performance.now() / 1000 - start;
+      const own = sung.filter(([t, , colour]) => t >= now + from && t <= now + to && colour !== FREE);
+      return own.length < ENOUGH ? null : own.filter((point) => point[2] === GOOD).length / own.length;
+    },
+
     clear() {
       clearInterval(timer);
-      found = [], original = [], singer = [], sung = [], notes = [], stretches = [];
-      used = new Set();
-      bright.clear();
+      found = [], original = [], singer = [], sung = [], stretches = [];
       start = middle = wanted = timer = held = dot = null;
       resting = 0;
     },
